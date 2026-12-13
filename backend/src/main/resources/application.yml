@@ -1,0 +1,65 @@
+# ShiftMate configuration.
+# Every ${NAME:default} can be overridden with an environment variable called NAME.
+
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: shiftmate
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/shiftmate?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+  jpa:
+    hibernate:
+      ddl-auto: update          # creates/updates tables automatically from the entity classes
+    open-in-view: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  mail:
+    host: ${MAIL_HOST:}         # leave empty to just log emails instead of sending them
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+
+app:
+  seed-demo-data: ${SEED_DEMO_DATA:true}
+  scheduler-enabled: true
+  # Logins use a token in the Authorization header (no cookies), so allowing any origin is safe here.
+  # Lock it down in production if you like, e.g. CORS_ORIGINS=https://shiftmate.example.com
+  cors-origins: ${CORS_ORIGINS:*}
+  mail-from: ${MAIL_FROM:ShiftMate <no-reply@shiftmate.app>}
+  jwt:
+    secret: ${JWT_SECRET:change-me-this-is-the-development-jwt-secret-key-123456}
+    expiry-hours: 72
+  qr:
+    secret: ${QR_SECRET:change-me-development-qr-secret-0987654321}
+    period-seconds: 15              # QR code changes every 15 seconds
+    grace-windows: 2                # accept codes up to ~30s old (slow phones)
+    checkin-radius-meters: ${CHECKIN_RADIUS_METERS:300}
+    checkin-opens-minutes-before: 60
+    late-after-minutes: 15
+    enforce-location: ${ENFORCE_LOCATION:true}   # set false to test check-in away from the venue
+  matching:
+    offer-minutes: 15               # how long a replacement offer stays open
+    max-offers-per-shift: 20
+    late-cancel-hours: 24           # cancelling closer than this hurts reliability
+    instant-book-min-score: 60
+    notify-min-score: 70
+  payment:
+    mode: ${PAYMENT_MODE:demo}      # demo | razorpay
+    razorpay-key-id: ${RAZORPAY_KEY_ID:}
+    razorpay-key-secret: ${RAZORPAY_KEY_SECRET:}
+  push:
+    subject: ${VAPID_SUBJECT:mailto:admin@shiftmate.app}
+    vapid-public-key: ${VAPID_PUBLIC_KEY:}
+    vapid-private-key: ${VAPID_PRIVATE_KEY:}
+
+logging:
+  level:
+    org.hibernate.orm.deprecation: error

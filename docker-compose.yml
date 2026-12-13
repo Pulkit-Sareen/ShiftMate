@@ -1,0 +1,40 @@
+# Runs MySQL + ShiftMate together:   docker compose up --build
+# Then open http://localhost:8080
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: shiftmate
+      TZ: Asia/Kolkata
+    ports:
+      - "3306:3306"
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:mysql://db:3306/shiftmate?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      # PAYMENT_MODE: razorpay
+      # RAZORPAY_KEY_ID: rzp_test_xxx
+      # RAZORPAY_KEY_SECRET: xxx
+      # MAIL_HOST: smtp.gmail.com
+      # MAIL_USERNAME: you@gmail.com
+      # MAIL_PASSWORD: your-16-letter-app-password
+    ports:
+      - "8080:8080"
+
+volumes:
+  db-data:

@@ -1,0 +1,3112 @@
+==========================================================================================
+SHIFTMATE: THE COMPLETE GUIDE
+How the project was built, what every part does, and how the three layers talk to each other
+==========================================================================================
+
+Project : ShiftMate - a short-term staffing platform
+Author  : Harshit Gaba (B.E. CSBS, Thapar Institute of Engineering and Technology)
+Version : the full project, updated (rating score instead of the reliability score,
+          admin ratings, simulated payments instead of Razorpay, no "install app"
+          button, no maps on Find shifts or the student profile)
+
+------------------------------------------------------------------------------------------
+HOW TO READ THIS FILE
+------------------------------------------------------------------------------------------
+This guide is written in two voices at the same time:
+
+  * "SIMPLE WORDS" parts explain an idea the way you would explain it to a 10-year-old.
+    You can read these out loud when teaching.
+  * "HOW IT REALLY WORKS" parts give the exact technical details: class names, methods,
+    database columns and web addresses, so you can answer an examiner's questions.
+
+Words written like `ThisName` are names from the code (a class, a method, a file or a
+database column). Paths like /api/student/shifts are web addresses on the ShiftMate server.
+
+The guide is long because it covers everything. Use the contents list to jump around.
+
+------------------------------------------------------------------------------------------
+CONTENTS
+------------------------------------------------------------------------------------------
+PART 1   The big picture
+PART 2   Every technology used, explained in detail
+PART 3   Everything we imported and why (libraries, packages and Java imports)
+PART 4   The database: what it stores, table by table
+PART 5   Connection 1: how the backend talks to the database
+PART 6   Connection 2: how the frontend talks to the backend
+PART 7   How the backend code is organised inside
+PART 8   Every feature, one by one (70 features, including 45b: admin ratings)
+PART 9   One complete story that travels through all three layers
+PART 10  File-by-file map of the project
+PART 11  Glossary (simple meanings of every technical word)
+PART 12  A short script to explain ShiftMate to a 10-year-old
+
+WHAT CHANGED IN THIS VERSION (and where to read about it)
+------------------------------------------------------------------------------------------
+  1. The reliability score (0-100) was REMOVED. Instead every user has a RATING SCORE out
+     of 5. New users start at 3.0; after that it is the average of the stars they receive
+     (feature 44, table users in 4.4).
+  2. Ratings now come from students, businesses AND administrators (features 45, 45b).
+  3. "Smart scoring": the match score uses rating / 5 as its 30% part, and a business can
+     ask for a minimum rating (features 19, 20, 14).
+  4. Razorpay was REMOVED. Paying is simulated with one "Pay" button and a confirm window
+     (feature 49, section 2.27).
+  5. The "Install ShiftMate on this device" feature was REMOVED (feature 59).
+  6. The map was REMOVED from the "Find shifts" tab and from the student profile
+     (features 23, 9, 61). The venue map on a shift's page and the business maps stay.
+
+
+==========================================================================================
+PART 1  THE BIG PICTURE
+==========================================================================================
+
+1.1 What is ShiftMate?
+------------------------------------------------------------------------------------------
+SIMPLE WORDS:
+Imagine a big wedding party at a hotel tonight. The hotel suddenly needs 4 extra people to
+serve food, just for one night. Across town, there are college students who would love to
+earn some pocket money on a free evening. ShiftMate is like a smart notice board that
+connects them. The hotel puts up a note ("we need 4 servers tonight, we pay Rs. 1,200"),
+ShiftMate tells the students who are free, nearby and trustworthy, the students say "I can
+come", and on the night ShiftMate even checks that they really turned up.
+
+HOW IT REALLY WORKS:
+ShiftMate is a full-stack web application. Businesses (hotels, restaurants, bars, cafes,
+banquet halls and event organisers) post short shifts. Students set their free time, how
+far they can travel and the jobs they like. A matching algorithm scores every shift for
+every student. Students apply (or are booked instantly), check in at the venue with a QR
+code that changes every 15 seconds plus a GPS check, and get paid through a tracked payment.
+Students, businesses and admins give each other star ratings, and every user has a rating
+score that starts at 3.0 out of 5. If someone cancels, the system automatically offers the
+place to the next best student.
+
+1.2 The people who use it (three roles)
+------------------------------------------------------------------------------------------
+  STUDENT   - looks for shifts, applies, checks in, gets paid, rates the business.
+  BUSINESS  - posts shifts, chooses students, shows the check-in QR code, pays, rates.
+  ADMIN     - the ShiftMate team: verifies new businesses, rates students and businesses,
+              can block accounts, watches statistics and answers SOS (emergency) alerts.
+
+There is also an invisible fourth "helper": the SCHEDULER. It is a timer inside the server
+that wakes up every 60 seconds and does time-based jobs (sends reminders, marks people who
+never turned up, etc.).
+
+1.3 The three layers
+------------------------------------------------------------------------------------------
+SIMPLE WORDS (the restaurant story):
+Think of a restaurant.
+  * The FRONTEND is the waiter and the menu card. It is what you see and touch. It takes
+    your order and brings your food, but it does not cook.
+  * The BACKEND is the kitchen and the manager. It follows the rules ("no more than 4
+    servers", "only verified hotels can post jobs"), does the cooking (calculations) and
+    decides what is allowed.
+  * The DATABASE is the storeroom and the big register book. Everything that must be
+    remembered tomorrow (who signed up, which shifts exist, who is booked, who was paid)
+    is written there.
+The waiter never goes into the storeroom himself. He always asks the kitchen. In the same
+way, the frontend never touches the database directly. It always asks the backend.
+
+HOW IT REALLY WORKS:
+
+   +---------------------------+        +-----------------------------+        +-------------+
+   |  FRONTEND                 |  HTTP  |  BACKEND                    |  JDBC  |  DATABASE   |
+   |  React app in the browser | -----> |  Spring Boot (Java)         | -----> |  MySQL 8    |
+   |  (phone or laptop)        | <----- |  running on Tomcat :8080    | <----- |  port 3306  |
+   +---------------------------+  JSON  +-----------------------------+   SQL  +-------------+
+        |    ^                               |        |        |
+        |    |  WebSocket (live alerts)      |        |        +--> SMTP email server
+        |    +-------------------------------+        +-----------> Browser push services
+        |                                                           (Google, Apple, Mozilla)
+        +--> OpenStreetMap (map pictures for venue maps)
+
+  * Frontend <-> Backend: the browser sends HTTP requests (like "GET /api/student/shifts")
+    with a login token. The backend answers with JSON (text data). A second, always-open
+    WebSocket connection lets the server push live alerts to the browser.
+  * Backend <-> Database: the backend uses Spring Data JPA and Hibernate, which turn Java
+    objects into SQL commands and send them through JDBC (the MySQL Connector/J driver) to
+    MySQL. A connection pool (HikariCP) keeps a few connections open and reuses them.
+
+1.4 Where the code lives
+------------------------------------------------------------------------------------------
+  shiftmate/
+    backend/     the Java Spring Boot server (83 Java files, about 6,600 lines)
+    frontend/    the React app (38 source files, about 5,900 lines)
+    docs/        ARCHITECTURE.md (diagrams) and VIVA_NOTES.md (likely questions)
+    Dockerfile, docker-compose.yml   to run everything in containers 
+    README.md    how to run the project
+
+When you build the frontend (npm run build:backend), the finished React files are copied
+into backend/src/main/resources/static. That is why one Java server can serve both the
+website and the API from the same address (http://localhost:8080).
+
+1.5 A request's journey in one minute
+------------------------------------------------------------------------------------------
+SIMPLE WORDS:
+You tap "Apply". Your phone sends a letter to the server: "I am student 7, I want shift 12,
+here is my ID card (token)". The guard at the server door checks the ID card. A clerk
+(controller) takes the letter to the right manager (service). The manager checks the rules,
+looks things up in the register book (database), writes "Aman applied for shift 12", and
+sends a reply letter back: "Done!". Your phone shows a green message.
+
+HOW IT REALLY WORKS:
+  1. React calls post('/api/student/shifts/12/apply') in api.js.
+  2. fetch() sends   POST /api/student/shifts/12/apply   with the header
+     Authorization: Bearer eyJhbGciOi...   (the JWT token).
+  3. Tomcat receives it. Spring Security runs JwtAuthFilter, which checks the token and
+     marks the user as STUDENT number 7.
+  4. The security rules allow /api/student/** only for students, so the request goes on.
+  5. Spring MVC finds StudentController.apply(), which calls ApplicationService.apply().
+  6. ApplicationService opens a database transaction, loads the student and the shift
+     through repositories (Hibernate runs SELECT queries over JDBC), runs the matching
+     rules, saves a new row in the applications table (INSERT) and creates a notification.
+  7. The transaction commits. A live alert and a push notification go to the business.
+  8. The method returns an ApplicationDto (a Java record). Jackson turns it into JSON.
+  9. The browser receives 200 OK + JSON, React shows "Application sent".
+
+
+
+==========================================================================================
+PART 2  EVERY TECHNOLOGY USED, EXPLAINED IN DETAIL
+==========================================================================================
+
+For each technology you get: what it is (simple words), what it does in ShiftMate, why we
+picked it, and the exact version.
+
+------------------------------------------------------------------------------------------
+A. BACKEND (SERVER) TECHNOLOGIES
+------------------------------------------------------------------------------------------
+
+2.1 Java (language) - version 17, runs on JDK 21
+  SIMPLE WORDS: Java is the language we use to write instructions for the computer. It is
+  strict about types ("this box holds only numbers"), which catches many mistakes early.
+  IN SHIFTMATE: all 83 backend files are written in Java.
+  WHY: it is the language of our course, it is used by big companies for "enterprise"
+  systems, and it has excellent libraries for web servers, databases and security.
+  DETAILS: the project is compiled for Java 17 (set in pom.xml as <java.version>17</...>)
+  and you ran it on JDK 21 (newer Java runs older code fine). We use modern Java features:
+    - records (short immutable data classes, e.g. AuthUser, all the DTOs),
+    - switch expressions (in ApplicationStatus.canMoveTo),
+    - pattern matching with instanceof (in RatingService: `if (to instanceof Student s)`),
+    - streams and lambdas (sorting and filtering lists),
+    - java.time (LocalDateTime, Duration, Instant) for all dates and times.
+
+2.2 JDK (Java Development Kit) - Temurin 21
+  SIMPLE WORDS: the toolbox that compiles Java and runs it. It includes the JVM (the
+  "engine" that runs Java programs) and many built-in libraries.
+  IN SHIFTMATE: besides running the app, we use the JDK's built-in cryptography
+  (javax.crypto, java.security) for QR codes and push notifications, and its built-in
+  HttpClient (java.net.http) to send push messages.
+
+2.3 Maven (build tool) - version 3.9
+  SIMPLE WORDS: Maven is like a shopping list plus a factory. You write in pom.xml which
+  libraries you need; Maven downloads them from Maven Central (a huge online library
+  store), compiles your code, runs tests and packs everything into one file (a .jar).
+  IN SHIFTMATE: pom.xml lists every library. Commands you used:
+    mvn spring-boot:run "-Dspring-boot.run.profiles=h2"   (start the app)
+    mvn test                                              (run the tests)
+    mvn package -DskipTests                               (make target/shiftmate.jar)
+  WHY: standard for Java projects, and Spring Boot provides a "parent" (spring-boot-
+  starter-parent 3.5.7) that picks matching versions of all libraries for us.
+
+2.4 Spring Framework and Spring Boot - Spring Boot 3.5.7
+  SIMPLE WORDS: Spring is a giant box of ready-made parts for building servers. Spring
+  Boot is the "quick start" version: it connects the parts together automatically, so we
+  write only our own rules instead of hundreds of lines of setup.
+  IN SHIFTMATE: ShiftMateApplication.java has @SpringBootApplication. When main() runs,
+  Spring Boot:
+    - starts an embedded Tomcat web server on port 8080,
+    - creates all our classes marked @Service, @Component, @Configuration, @RestController,
+    - "injects" them into each other (dependency injection, see 7.2),
+    - connects to the database, creates the tables, starts the scheduler, etc.
+  KEY IDEAS:
+    - Auto-configuration: Spring Boot sees mysql-connector-j in the libraries and a
+      spring.datasource.url in application.yml, so it creates a database connection pool
+      by itself.
+    - Starters: one dependency (e.g. spring-boot-starter-web) brings a whole group of
+      libraries that work together.
+    - Profiles: application-h2.yml is used only when the "h2" profile is active.
+    - Externalised configuration: every ${NAME:default} in application.yml can be changed
+      with an environment variable, without changing code.
+
+2.5 Embedded Apache Tomcat - version 10.1
+  SIMPLE WORDS: Tomcat is the "receptionist" that listens on port 8080 and receives every
+  request from browsers. It hands each request to Spring.
+  IN SHIFTMATE: it comes inside spring-boot-starter-web, so there is no separate server to
+  install. Your startup log shows "Tomcat started on port 8080 (http)".
+
+2.6 Spring MVC (Spring Web) - REST API
+  SIMPLE WORDS: Spring MVC decides which Java method should answer which web address.
+  IN SHIFTMATE: our 5 controllers (AuthController, StudentController, BusinessController,
+  CommonController, AdminController) use annotations:
+    @RestController         this class answers web requests with data (JSON)
+    @RequestMapping("/api/student")   common start of all addresses in the class
+    @GetMapping, @PostMapping, @PutMapping, @DeleteMapping   which HTTP method + path
+    @PathVariable           reads a number from the path, e.g. /shifts/{id}
+    @RequestParam           reads ?role=SERVER&maxKm=5 from the address
+    @RequestBody            reads the JSON body into a Java record
+    @AuthenticationPrincipal  gives the logged-in user (AuthUser)
+    @ResponseStatus(CREATED)  return 201 instead of 200
+  There are 51 endpoints in total (listed in 6.13).
+
+2.7 Jackson (JSON library)
+  SIMPLE WORDS: JSON is a simple text format for data, like {"name":"Aman","score":91}.
+  Jackson is the translator that turns Java objects into JSON and JSON back into Java.
+  IN SHIFTMATE: it comes with spring-boot-starter-web. Every DTO record we return becomes
+  JSON automatically. In application.yml, write-dates-as-timestamps: false makes dates come
+  out as readable text like "2026-11-20T19:00:00". WebPushService also uses Jackson's
+  ObjectMapper directly to build the push message.
+
+2.8 Bean Validation (Jakarta Validation, Hibernate Validator)
+  SIMPLE WORDS: a set of rules stuck onto form fields: "this cannot be empty", "this must
+  be an email", "between 1 and 50".
+  IN SHIFTMATE: request records in dto/Requests.java use @NotBlank, @NotNull, @Email,
+  @Size(max=...), @Min, @Max, @DecimalMin, @DecimalMax, @Valid. When a controller method
+  has @Valid @RequestBody, Spring checks the rules before our code runs. If a rule fails,
+  GlobalExceptionHandler sends back a 400 error like "Pay must be greater than or equal to
+  100".
+  WHY: we never trust data coming from a browser; checking at the door keeps bad data out
+  of the database.
+
+2.9 JPA (Jakarta Persistence API)
+  SIMPLE WORDS: JPA is a rulebook that says how Java objects can be saved into database
+  tables. We put labels (annotations) on our classes: "this class is a table", "this field
+  is the id", "this field points to another table".
+  IN SHIFTMATE: the 13 classes in the domain package are JPA entities (@Entity). Examples
+  of labels: @Table(name = "shifts"), @Id, @GeneratedValue, @Column(nullable = false),
+  @ManyToOne, @OneToOne, @Enumerated(EnumType.STRING), @ElementCollection,
+  @Inheritance(strategy = JOINED), @UniqueConstraint.
+
+2.10 Hibernate ORM - version 6.6.33
+  SIMPLE WORDS: Hibernate is the worker who actually follows the JPA rulebook. When we say
+  "save this Shift object", Hibernate writes the SQL "INSERT INTO shifts ..." for us. When
+  we ask "find shift 12", it writes "SELECT ... FROM shifts WHERE id = 12" and turns the
+  answer back into a Shift object. ORM means Object-Relational Mapping: mapping objects to
+  tables.
+  IN SHIFTMATE: it also creates/updates the tables automatically from our classes
+  (ddl-auto: update), tracks changes to loaded objects (dirty checking) and saves them at
+  the end of a transaction. @DynamicUpdate on Shift (a Hibernate-only annotation) makes it
+  write only the changed columns.
+
+2.11 Spring Data JPA
+  SIMPLE WORDS: a magic helper on top of Hibernate. We only write an interface with method
+  names like findByEmailIgnoreCase, and Spring Data writes the code and the query for us.
+  IN SHIFTMATE: 12 repository interfaces in the repository package, all extending
+  JpaRepository<Entity, Long>. They get save(), findById(), findAll(), delete(), count()
+  for free. Custom queries use @Query with JPQL. Your startup log shows "Found 12 JPA
+  repository interfaces".
+
+2.12 JDBC (Java Database Connectivity)
+  SIMPLE WORDS: JDBC is the telephone line between Java and a database. It is a standard
+  set of Java classes (Connection, PreparedStatement, ResultSet) that every database
+  company supports.
+  IN SHIFTMATE: we do not write JDBC code by hand. Hibernate uses JDBC underneath for every
+  query. So yes, the project uses JDBC (through Hibernate). The database address is a JDBC
+  URL: jdbc:mysql://localhost:3306/shiftmate?...
+
+2.13 MySQL Connector/J (JDBC driver for MySQL)
+  SIMPLE WORDS: the "SIM card" that lets the JDBC telephone call a MySQL database. Each
+  database needs its own driver.
+  IN SHIFTMATE: dependency com.mysql:mysql-connector-j with scope runtime (needed only when
+  the program runs, not to compile it).
+
+2.14 HikariCP (connection pool)
+  SIMPLE WORDS: opening a new connection to the database is slow, like dialling a phone
+  number every time. HikariCP keeps a few lines already open and lends them out, then takes
+  them back.
+  IN SHIFTMATE: Spring Boot sets it up automatically. Your log shows "HikariPool-1 - Added
+  connection conn0: url=jdbc:h2:mem:shiftmate". Default pool size is 10 connections.
+
+2.15 MySQL 8 (the main database)
+  SIMPLE WORDS: a program that stores data in tables (like Excel sheets with strict rules)
+  and answers questions written in SQL.
+  IN SHIFTMATE: database name "shiftmate", 14 tables (see PART 4). Default login root/root
+  on localhost:3306, changeable with DB_URL, DB_USERNAME, DB_PASSWORD. Docker Compose uses
+  the mysql:8.4 image.
+  WHY: free, very popular, reliable, and it supports transactions, foreign keys and
+  unique constraints that protect our data.
+
+2.16 H2 (in-memory database) - version 2.3
+  SIMPLE WORDS: a tiny database that lives inside the Java program's memory. No installation
+  needed. When the program stops, all data disappears.
+  IN SHIFTMATE: used for quick demos (the "h2" profile, which you used) and for the
+  automated tests. application-h2.yml sets url jdbc:h2:mem:shiftmate;MODE=MySQL (behave
+  like MySQL) and ddl-auto: create-drop (fresh tables every start).
+
+2.17 Spring Security
+  SIMPLE WORDS: the security guard of the server. It checks every visitor's ID card (the
+  token) and decides which rooms (addresses) they may enter.
+  IN SHIFTMATE: SecurityConfig.java sets the rules:
+    /api/auth/**, /api/health, /api/push/public-key, /ws/**   open to everyone
+    /api/admin/**      ADMIN only
+    /api/business/**   BUSINESS only
+    /api/student/**    STUDENT only
+    other /api/**      any logged-in user
+    everything else    the React website (public)
+  It is "stateless" (no server sessions, no cookies), CSRF protection is off because the
+  token is in a header (not a cookie), and our own JwtAuthFilter runs before Spring's login
+  filter. Errors return JSON: 401 "Please log in to continue", 403 "You don't have access
+  to this".
+
+2.18 JWT (JSON Web Token) and the jjwt library - version 0.12.6
+  SIMPLE WORDS: a JWT is a digital ID card. It says "this is user 7, a STUDENT, valid until
+  Friday" and has a secret stamp (signature) that only our server can make. If anyone
+  changes even one letter, the stamp no longer matches.
+  IN SHIFTMATE: JwtService.generate() creates the token at login/registration:
+    subject = user id, claims role and email, issued-at time, expiry after 72 hours,
+    signed with HMAC-SHA256 using the secret app.jwt.secret (at least 32 characters).
+  JwtService.parse() checks the signature and expiry. The browser stores the token in
+  localStorage and sends it in every request as "Authorization: Bearer <token>".
+  WHY: the server does not need to remember who is logged in (no sessions), which keeps it
+  simple and works the same for normal API calls and the WebSocket.
+
+2.19 BCrypt (password hashing)
+  SIMPLE WORDS: we never store your real password. We store a "fingerprint" of it that
+  cannot be turned back into the password. At login we make a fingerprint of what you
+  typed and compare fingerprints.
+  IN SHIFTMATE: SecurityConfig creates a BCryptPasswordEncoder. AuthService uses
+  encoder.encode(password) at registration and encoder.matches(typed, stored) at login.
+  BCrypt adds a random "salt" and is deliberately slow, so stolen hashes are very hard to
+  crack.
+
+2.20 CORS (Cross-Origin Resource Sharing)
+  SIMPLE WORDS: browsers only let a website talk to its own server unless the server says
+  "I allow visitors from that other address too".
+  IN SHIFTMATE: SecurityConfig.corsConfigurationSource() allows the origins in
+  CORS_ORIGINS (default *) and the methods GET, POST, PUT, DELETE, OPTIONS. It matters when
+  the React dev server (port 5173) or another domain calls the API.
+
+2.21 WebSocket and STOMP (live notifications) - spring-boot-starter-websocket
+  SIMPLE WORDS: normal web requests are like sending letters: the browser asks, the server
+  answers. A WebSocket is like a phone call that stays open, so the server can speak first:
+  "Hey, you just got booked!" STOMP is a simple set of rules for that phone call
+  ("subscribe to this channel", "here is a message").
+  IN SHIFTMATE: WebSocketConfig opens the endpoint /ws, uses Spring's simple in-memory
+  message broker for /queue and /topic, and checks the JWT in the CONNECT message. Each
+  user gets private messages on /user/queue/notifications. NotificationService calls
+  messaging.convertAndSendToUser(userId, "/queue/notifications", dto).
+  On the frontend, live.js uses @stomp/stompjs to connect and listen.
+
+2.22 Spring Mail (JavaMail / Jakarta Mail) and SMTP
+  SIMPLE WORDS: SMTP is the post office for emails. Spring Mail is our postman.
+  IN SHIFTMATE: EmailService sends plain-text emails for important events (booking
+  confirmed, replacement offer, reminder, no-show, payment due, SOS...). If MAIL_HOST is
+  empty (as on your laptop), the email is only printed in the log:
+  "[email not configured] to=student@shiftmate.app subject=..." so nothing breaks.
+
+2.23 Spring Scheduling (@Scheduled) and @Async with a thread pool
+  SIMPLE WORDS: @Scheduled is an alarm clock: "every 60 seconds, do these chores".
+  @Async is a helper who does slow jobs (sending emails/push) in the background so the
+  user does not wait.
+  IN SHIFTMATE: @EnableScheduling and @EnableAsync are on ShiftMateApplication.
+  LifecycleScheduler.tick() has @Scheduled(initialDelay = 20_000, fixedDelay = 60_000):
+  first run 20 seconds after start, then 60 seconds after each run finishes.
+  BeansConfig creates a ThreadPoolTaskExecutor named "taskExecutor" (4 to 8 threads, queue
+  of 500) used by the @Async methods EmailService.send() and WebPushService.sendToUser().
+
+2.24 ZXing ("zebra crossing") - version 3.5.3
+  SIMPLE WORDS: a Google library that draws QR codes (the square barcodes phones can scan).
+  IN SHIFTMATE: QrImageService turns the check-in token text into a 360x360 PNG picture
+  with error-correction level M and returns it as Base64 text that the browser can show
+  directly as an image.
+
+2.25 HMAC-SHA256 (built into Java: javax.crypto.Mac)
+  SIMPLE WORDS: a way to make a secret stamp on a message using a password that only the
+  server knows. Anyone can read the message, but nobody can forge the stamp.
+  IN SHIFTMATE: used in two places:
+    - QrTokenCodec: signs "shift id + time window" so QR codes cannot be faked.
+    - JWT signatures (inside jjwt).
+  Crypto.constantTimeEquals compares stamps in a way that does not leak timing hints.
+
+2.26 Web Push, VAPID and elliptic-curve cryptography (JDK only)
+  SIMPLE WORDS: Web Push lets a website send a notification to your phone even when the
+  website is closed, just like WhatsApp does. The message goes through the phone maker's
+  post office (Google for Android/Chrome, Apple for iPhone, Mozilla for Firefox). The
+  message is locked in an envelope only your phone can open (encryption), and it carries
+  our signed note proving it came from ShiftMate (VAPID).
+  IN SHIFTMATE:
+    - core/webpush/EcKeys.java: creates and converts P-256 elliptic-curve keys.
+    - core/webpush/WebPushEncryptor.java: encrypts the message as described in RFC 8291
+      (ECDH key agreement + HKDF + AES-128-GCM, "aes128gcm" format).
+    - core/webpush/Vapid.java: makes the VAPID token, a JWT signed with ES256 (RFC 8292).
+    - WebPushService: keeps the server's VAPID key pair (generated once and stored in the
+      app_settings table), and posts the encrypted message to each saved push endpoint
+      using java.net.http.HttpClient.
+  WHY written ourselves: it needs only the JDK, and it is tested against the official
+  example (test vector) from RFC 8291 in WebPushTest.
+
+2.27 Payments: simulated inside ShiftMate (no payment gateway)
+  SIMPLE WORDS: like playing shop with pretend money. Pressing "Pay" writes "paid" in our
+  register book, but no real money leaves anyone's bank.
+  IN SHIFTMATE: there is no outside payment company (Razorpay was removed). The business
+  presses Pay, confirms in a small window, and the browser calls
+  POST /api/business/payments/{id}/pay. PaymentService.pay checks the payment belongs to
+  that business and is still PENDING, then marks it FUNDED (held). It is RELEASED to the
+  student at check-out (feature 49).
+  WHY: no keys, accounts or internet connection to a bank are needed, so the whole flow
+  works in a classroom. A real version would put a payment gateway into this one step.
+
+2.28 SLF4J and Logback (logging)
+  SIMPLE WORDS: a diary where the server writes what it is doing ("started", "email not
+  configured", "push failed").
+  IN SHIFTMATE: classes create a logger with LoggerFactory.getLogger(...) and write
+  log.info / log.warn / log.error lines. Logback (included by Spring Boot) prints them to
+  the console. application.yml hides noisy Hibernate deprecation messages.
+
+2.29 JUnit 5, Spring Boot Test and MockMvc (testing)
+  SIMPLE WORDS: little robot checkers that run our code and shout if the answer is wrong.
+  IN SHIFTMATE: 19 tests in 3 classes:
+    - CoreLogicTest (12): distance, availability coverage, the rating score (new users
+      start at 3.0, averages, an admin changing their rating), matching rules (including
+      the minimum rating and "higher rating = higher score"), QR expiry and forgery,
+      6-digit codes.
+    - WebPushTest (3): push encryption against the RFC 8291 example, key conversion,
+      VAPID token signature.
+    - ShiftFlowIntegrationTest (3): starts the whole app with H2 and drives the real API
+      with MockMvc: the full shift lifecycle (including pay, ratings and an admin
+      rating), "the last slot can't be booked twice", "a cancellation offers the slot to
+      the next student" and "a new student (3.0) can't apply to a shift that needs a
+      higher rating".
+
+2.30 Docker and Docker Compose
+  SIMPLE WORDS: Docker packs the app and everything it needs into a "container" that runs
+  the same on any computer. Docker Compose starts several containers together.
+  IN SHIFTMATE: the Dockerfile has 3 stages: (1) Node 22 builds the React app, (2) Maven
+  with Java 21 builds the jar with the React files inside, (3) a small Java 21 runtime
+  image runs it. docker-compose.yml starts MySQL 8.4 and the app together; the app waits
+  until MySQL is healthy.
+
+------------------------------------------------------------------------------------------
+B. FRONTEND (BROWSER) TECHNOLOGIES
+------------------------------------------------------------------------------------------
+
+2.31 HTML, CSS and JavaScript
+  SIMPLE WORDS: HTML is the skeleton of a page, CSS is the clothes and colours, JavaScript
+  is the muscles that make things move and react.
+  IN SHIFTMATE: one HTML file (index.html), one big stylesheet (styles.css) and JavaScript
+  (JSX) files for every screen.
+
+2.32 React - version 19
+  SIMPLE WORDS: React lets us build the screen out of LEGO-like blocks called components
+  (a ShiftCard, a Button, a MapView). When the data changes, React redraws only the parts
+  that changed.
+  IN SHIFTMATE: 28 files of screens and building blocks (18 pages, 10 components). We use
+  hooks: useState (remember a value), useEffect (do something after drawing, e.g. load
+  data), useContext (share the logged-in user everywhere), useMemo/useCallback/useRef.
+  The Admin dashboard and Check-in pages are loaded lazily (React.lazy), so the first
+  download is smaller.
+
+2.33 React Router - version 7
+  SIMPLE WORDS: it decides which page to show for which address, without reloading the
+  whole website.
+  IN SHIFTMATE: App.jsx defines routes such as /student/shifts/:id and /business/payments.
+  RoleGate makes sure a student cannot open business pages and so on.
+
+2.34 Vite - version 8
+  SIMPLE WORDS: Vite is the frontend's builder. While developing, it runs a fast test
+  server (port 5173); for release, it squeezes all files into a few small ones (dist/).
+  IN SHIFTMATE: vite.config.js also forwards /api and /ws calls from 5173 to the Spring
+  Boot server on 8080 (a "proxy"), so development works like production.
+  The script "build:backend" builds straight into backend/src/main/resources/static.
+
+2.35 Fetch API and localStorage (built into browsers)
+  SIMPLE WORDS: fetch() is how JavaScript sends a letter to the server. localStorage is a
+  small drawer in the browser where we keep the login token so you stay logged in.
+  IN SHIFTMATE: api.js wraps fetch() and adds the token; the token key is
+  "shiftmate_token".
+
+2.36 Service worker and manifest (the "PWA" parts we kept)
+  SIMPLE WORDS: a service worker is a small helper script that the browser keeps running
+  in the background for our website. It can catch push notifications even when the
+  ShiftMate tab is closed, and it keeps a copy of the app so it opens quickly.
+  IN SHIFTMATE:
+    - The service worker (src/sw.js) caches the app, caches map tiles, keeps a copy of
+      some data for a weak connection and shows push notifications.
+    - The web app manifest (manifest.json) gives the app's name, icons and colours (the
+      icons are also used in notifications).
+    - There is NO "Install app" button any more. That feature was removed. main.jsx also
+      stops Chrome from popping up its own install banner (it calls preventDefault() on
+      the browser's "beforeinstallprompt" event). The app simply runs in the browser.
+
+2.37 vite-plugin-pwa and Workbox - versions 2 and 7
+  SIMPLE WORDS: Workbox is Google's toolkit for writing service workers; vite-plugin-pwa
+  plugs it into Vite and writes the manifest for us.
+  IN SHIFTMATE: "injectManifest" mode: we write our own sw.js (because we need the push
+  code) and the plugin injects the list of files to pre-cache. Strategies used:
+  precacheAndRoute (app files), CacheFirst (map tiles), NetworkFirst (some API data),
+  NavigationRoute (every page address opens index.html).
+
+2.38 Browser APIs: Geolocation, Camera, Notifications and Push
+  SIMPLE WORDS: abilities the browser gives to websites, always with your permission.
+  IN SHIFTMATE:
+    - Geolocation: navigator.geolocation.getCurrentPosition() (in utils.js getPosition)
+      gets the phone's GPS position for check-in, SOS, home location and venue location.
+    - Camera: html5-qrcode opens the back camera to scan the QR code.
+    - Notifications + Push API: push.js asks permission and subscribes the phone.
+  These only work on HTTPS or on localhost (browser safety rule).
+
+2.39 Leaflet, react-leaflet and OpenStreetMap - Leaflet 1.9, react-leaflet 5
+  SIMPLE WORDS: Leaflet draws interactive maps. OpenStreetMap is a free world map made by
+  volunteers; it gives the map pictures (tiles).
+  IN SHIFTMATE: MapView.jsx shows the venue with a 300 m circle (the check-in zone) on a
+  shift's details page, and lets businesses drop a pin for their location (registration,
+  business profile, new shift). The Find shifts tab and the student profile have NO map
+  any more (removed on purpose); students set their home with "Use my current location".
+
+2.40 html5-qrcode - version 2.3.8
+  SIMPLE WORDS: a library that turns the phone camera into a QR scanner.
+  IN SHIFTMATE: QrScanner.jsx starts the camera and gives the scanned text (the token) to
+  the Check-in page.
+
+2.41 @stomp/stompjs - version 7
+  SIMPLE WORDS: the browser side of the always-open WebSocket "phone call".
+  IN SHIFTMATE: live.js connects to /ws with the token, subscribes to
+  /user/queue/notifications and reconnects automatically every 5 seconds if the line drops.
+
+2.42 Recharts - version 3
+  SIMPLE WORDS: a library that draws charts with React.
+  IN SHIFTMATE: the admin dashboard bar charts "Shifts by day" and "Shifts by role".
+  (react-is is a small helper library that Recharts needs.)
+
+
+
+==========================================================================================
+PART 3  EVERYTHING WE IMPORTED AND WHY
+==========================================================================================
+
+SIMPLE WORDS:
+Nobody builds a car by first making every screw. Programmers "import" ready-made parts
+(libraries) written by others and only write the parts that are special to their project.
+There are two kinds of importing in ShiftMate:
+  1. Adding a LIBRARY to the project (in pom.xml for Java, in package.json for React).
+     This downloads the library.
+  2. Writing an IMPORT LINE at the top of a code file (e.g. `import java.time.LocalDateTime;`)
+     to say "in this file I will use this class from that library".
+
+------------------------------------------------------------------------------------------
+3.1 BACKEND LIBRARIES (pom.xml)
+------------------------------------------------------------------------------------------
+Parent: org.springframework.boot : spring-boot-starter-parent : 3.5.7
+  Why: it is a "master list" of compatible versions. Because of it, most dependencies below
+  have no version number; the parent chooses versions that are known to work together.
+
+ 1. spring-boot-starter-web
+    Brings: Spring MVC, embedded Tomcat, Jackson (JSON).
+    Why: to build the REST API and run a web server inside the app.
+    Used in: all controllers, WebConfig, JSON everywhere.
+
+ 2. spring-boot-starter-data-jpa
+    Brings: Spring Data JPA, Hibernate ORM, Jakarta Persistence API, HikariCP, Spring
+    transactions (@Transactional), Spring JDBC.
+    Why: to save and load Java objects in the database without writing SQL by hand.
+    Used in: every entity (domain package), every repository, every @Transactional service.
+
+ 3. spring-boot-starter-security
+    Brings: Spring Security (filters, access rules, BCryptPasswordEncoder).
+    Why: login protection, role rules, password hashing.
+    Used in: SecurityConfig, JwtAuthFilter, AuthService, DataSeeder (to hash demo
+    passwords), @AuthenticationPrincipal in controllers.
+
+ 4. spring-boot-starter-validation
+    Brings: Jakarta Bean Validation + Hibernate Validator.
+    Why: to check incoming form data with annotations (@NotBlank, @Email, ...).
+    Used in: dto/Requests.java and @Valid in controllers.
+
+ 5. spring-boot-starter-websocket
+    Brings: Spring WebSocket and Spring Messaging (STOMP, simple message broker).
+    Why: live notifications without refreshing the page.
+    Used in: WebSocketConfig, NotificationService (SimpMessagingTemplate).
+
+ 6. spring-boot-starter-mail
+    Brings: Spring's mail support and Jakarta Mail (JavaMail).
+    Why: to send emails for important events.
+    Used in: EmailService (JavaMailSender, SimpleMailMessage).
+
+ 7. com.mysql : mysql-connector-j   (scope: runtime)
+    Brings: the JDBC driver for MySQL.
+    Why: so JDBC/Hibernate can talk to a MySQL server. "runtime" means our code never
+    mentions it directly; it is only needed when the program runs.
+
+ 8. com.h2database : h2   (scope: runtime)
+    Brings: the H2 in-memory database.
+    Why: run the app without installing MySQL (h2 profile) and run tests quickly.
+
+ 9. io.jsonwebtoken : jjwt-api : 0.12.6
+    Brings: the classes we use in code to build and read JWTs (Jwts, Claims, Keys).
+    Why: login tokens. Used in JwtService.
+
+10. io.jsonwebtoken : jjwt-impl : 0.12.6   (runtime)
+    Brings: the hidden machinery that actually signs and checks tokens.
+
+11. io.jsonwebtoken : jjwt-jackson : 0.12.6   (runtime)
+    Brings: lets jjwt use Jackson to read/write the JSON inside the token.
+
+12. com.google.zxing : core : 3.5.3
+    Brings: QR code generation logic (QRCodeWriter, BitMatrix).
+13. com.google.zxing : javase : 3.5.3
+    Brings: MatrixToImageWriter, which turns the QR pattern into a PNG image.
+    Why (both): to draw the check-in QR code on the server. Used in QrImageService.
+
+14. spring-boot-starter-test   (scope: test)
+    Brings: JUnit 5, Spring Boot Test, MockMvc, AssertJ, Mockito.
+    Why: automated tests. Not included in the final app.
+
+15. org.springframework.security : spring-security-test   (scope: test)
+    Brings: helpers for testing secured endpoints.
+
+Build plugin: spring-boot-maven-plugin
+    Why: makes the single runnable file target/shiftmate.jar (because <finalName> is
+    "shiftmate") and provides the "mvn spring-boot:run" command.
+
+Things we DID NOT need to import because the JDK already has them:
+    HMAC and AES encryption (javax.crypto), elliptic-curve keys (java.security),
+    an HTTP client for push (java.net.http.HttpClient), Base64, date/time (java.time).
+
+------------------------------------------------------------------------------------------
+3.2 FRONTEND PACKAGES (frontend/package.json)
+------------------------------------------------------------------------------------------
+"dependencies" (shipped to the user's browser):
+  react ^19, react-dom ^19   React itself, and the part that draws React into the web page.
+  react-router-dom ^7         Page addresses and navigation (App.jsx, links, RoleGate).
+  leaflet ^1.9, react-leaflet ^5   Interactive venue maps (MapView.jsx).
+  html5-qrcode ^2.3.8         Camera QR scanner (QrScanner.jsx).
+  @stomp/stompjs ^7.5         WebSocket/STOMP client for live notifications (live.js).
+  recharts ^3                 Admin bar charts (AdminDashboard.jsx).
+  react-is ^19                Small helper needed by Recharts.
+
+"devDependencies" (only used while building, not shipped):
+  vite ^8                     Development server and production build tool.
+  @vitejs/plugin-react ^6     Lets Vite understand JSX (HTML-like code inside JavaScript).
+  vite-plugin-pwa ^2          Creates manifest.json and builds our service worker.
+  workbox-core, workbox-precaching, workbox-routing, workbox-strategies,
+  workbox-expiration, workbox-window ^7
+                              Service worker toolkit used in sw.js (caching rules) and to
+                              register the service worker.
+
+Scripts in package.json:
+  npm run dev            start Vite on http://localhost:5173 (with proxy to :8080)
+  npm run build          build into frontend/dist
+  npm run build:backend  build straight into backend/src/main/resources/static
+  npm run preview        preview the built app
+
+------------------------------------------------------------------------------------------
+3.3 JAVA IMPORT LINES, GROUPED (what each group is for)
+------------------------------------------------------------------------------------------
+java.lang (String, Math, Integer, ...)
+  Imported automatically in every Java file, so you never see these lines.
+
+java.time.*  - LocalDateTime, LocalDate, Instant, Duration, ChronoUnit, DateTimeFormatter
+  Shift times, availability windows, offer expiry, "is this in the past?", formatting
+  "Fri 20 Nov, 7:00 PM" in notifications (Fmt.java), QR time windows (Instant).
+  LocalDateTime = date + time without a time zone (we fix the zone to Asia/Kolkata).
+
+java.util.*  - List, ArrayList, Map, HashMap, LinkedHashMap, EnumMap, Set, HashSet,
+               EnumSet, Optional, Comparator, Collection, Arrays, Base64, UUID, Locale,
+               Date, TimeZone
+  Collections to hold groups of things, sorting with Comparator, Optional for "maybe
+  there is a value", Base64 for encoding binary data as text, UUID for random ids in demo
+  payments, Locale for lowercase/uppercase rules, TimeZone to set Indian time at startup.
+
+java.util.stream.Collectors
+  Turning a stream into a Set/List (e.g. preferred roles -> set of names).
+
+java.math.BigDecimal, BigInteger, RoundingMode
+  BigDecimal for money (pay, payment amounts) because normal decimal numbers (double) can
+  make tiny rounding errors (0.1 + 0.2 = 0.30000000000000004). BigInteger is used for the
+  elliptic-curve key numbers. RoundingMode for formatting rupees.
+
+java.nio.* - StandardCharsets, ByteBuffer
+  Turning text into bytes in UTF-8 (needed before signing or encrypting), and reading
+  4 bytes as a number (6-digit QR codes, push message headers).
+
+java.io.* - IOException, ByteArrayOutputStream
+  Errors from input/output, and an in-memory "byte bucket" to build PNG images and
+  encrypted push messages.
+
+java.net.URI, java.net.http.HttpClient / HttpRequest / HttpResponse
+  Sending the encrypted push message to Google/Apple/Mozilla push servers.
+
+java.security.* and javax.crypto.* - Mac, SecretKeySpec, MessageDigest, KeyPairGenerator,
+  KeyFactory, KeyAgreement, Cipher, GCMParameterSpec, Signature, SecureRandom, ECPoint, ...
+  All the cryptography: HMAC stamps (QR codes), constant-time comparison,
+  elliptic-curve keys, ECDH, AES-GCM encryption and ES256 signatures for Web Push,
+  javax.crypto.SecretKey for the JWT key.
+
+jakarta.persistence.*  (JPA)
+  @Entity, @Table, @Id, @GeneratedValue, GenerationType, @Column, @ManyToOne, @OneToOne,
+  @JoinColumn, @Enumerated, EnumType, @ElementCollection, @CollectionTable, FetchType,
+  @Inheritance, InheritanceType, @UniqueConstraint, EntityManager
+  Labels that tell Hibernate how to map our classes to tables. EntityManager is used in
+  ApplicationService to refresh() a Shift after the atomic slot update.
+
+jakarta.validation.*
+  @NotBlank, @NotNull, @Email, @Size, @Min, @Max, @DecimalMin, @DecimalMax, @Valid -
+  form-data rules on request records.
+
+jakarta.servlet.*  - FilterChain, HttpServletRequest, HttpServletResponse, ServletException
+  The low-level request/response objects used in JwtAuthFilter and in SecurityConfig's
+  error writer.
+
+org.springframework.boot.*
+  SpringApplication, @SpringBootApplication (start the app), @ConfigurationProperties and
+  @ConfigurationPropertiesScan (read application.yml into AppProperties),
+  CommandLineRunner (DataSeeder runs once at startup), @ConditionalOnProperty (scheduler
+  can be switched off), UserDetailsServiceAutoConfiguration (excluded, because we do our
+  own login and do not want Spring's default generated password).
+
+org.springframework.context.annotation.* and org.springframework.stereotype.*
+  @Configuration and @Bean (we create objects ourselves, e.g. the password encoder,
+  QrTokenCodec, MatchingStrategy, thread pool), @Service and @Component (Spring creates
+  these classes and injects them where needed).
+
+org.springframework.web.bind.annotation.*
+  @RestController, @RequestMapping, @GetMapping, @PostMapping, @PutMapping, @DeleteMapping,
+  @PathVariable, @RequestParam, @RequestBody, @ResponseStatus, @RestControllerAdvice,
+  @ExceptionHandler. org.springframework.format.annotation.DateTimeFormat reads ?date=.
+
+org.springframework.http.*
+  HttpStatus (200, 400, 404...), ResponseEntity (a reply with status + body), MediaType
+  ("application/json").
+
+org.springframework.transaction.*
+  @Transactional (all-or-nothing database work), TransactionSynchronization(Manager) (run
+  code only AFTER the transaction has committed - used for live alerts, push and email).
+
+org.springframework.data.*
+  JpaRepository (ready-made database methods), @Query, @Modifying, @Param, Pageable and
+  PageRequest (fetch only the latest 50 notifications).
+
+org.springframework.security.*
+  HttpSecurity, SecurityFilterChain, SessionCreationPolicy, AbstractHttpConfigurer,
+  Customizer, PasswordEncoder, BCryptPasswordEncoder, UsernamePasswordAuthenticationToken,
+  SimpleGrantedAuthority, SecurityContextHolder, UsernamePasswordAuthenticationFilter,
+  AuthenticationPrincipal, AccessDeniedException.
+  Everything needed to check the token, set the logged-in user and apply role rules.
+
+org.springframework.web.cors.*
+  CorsConfiguration, CorsConfigurationSource, UrlBasedCorsConfigurationSource - which
+  other websites may call the API.
+
+org.springframework.web.filter.OncePerRequestFilter
+  Base class for JwtAuthFilter: guarantees it runs exactly once per request.
+
+org.springframework.web.servlet.*
+  WebMvcConfigurer, ResourceHandlerRegistry, PathResourceResolver - serving the React
+  files and sending index.html for page addresses (WebConfig).
+  NoResourceFoundException - "file not found" errors.
+
+org.springframework.messaging.* and org.springframework.web.socket.*
+  @EnableWebSocketMessageBroker, StompEndpointRegistry, MessageBrokerRegistry,
+  ChannelInterceptor, StompHeaderAccessor, StompCommand, SimpMessagingTemplate,
+  java.security.Principal - the live WebSocket/STOMP setup and sending messages to users.
+
+org.springframework.scheduling.*
+  @EnableScheduling, @Scheduled, @EnableAsync, @Async, ThreadPoolTaskExecutor.
+
+org.springframework.mail.*
+  JavaMailSender, SimpleMailMessage, MailException. With
+  org.springframework.beans.factory.ObjectProvider (use the mail sender only if it exists)
+  and @Value (read spring.mail.host).
+
+org.springframework.core.io.Resource / ClassPathResource
+  Finding files inside the jar (static/index.html).
+
+org.springframework.dao.DataIntegrityViolationException
+  Thrown when the database refuses a write (e.g. a duplicate that breaks a unique rule);
+  turned into a friendly 409 message.
+
+org.springframework.validation.FieldError, org.springframework.web.bind.
+MethodArgumentNotValidException, org.springframework.http.converter.
+HttpMessageNotReadableException, org.springframework.web.method.annotation.
+MethodArgumentTypeMismatchException, org.springframework.web.ErrorResponse
+  The different kinds of "your request was wrong" errors handled in GlobalExceptionHandler.
+
+org.hibernate.annotations.DynamicUpdate
+  Hibernate-specific label on Shift: when saving, update only the columns that changed.
+
+io.jsonwebtoken.*  - Jwts, Claims, JwtException, security.Keys
+  Building, signing, parsing and checking JWT login tokens.
+
+com.google.zxing.*  - QRCodeWriter, BarcodeFormat, BitMatrix, EncodeHintType,
+  ErrorCorrectionLevel, WriterException, client.j2se.MatrixToImageWriter
+  Drawing QR codes as PNG pictures.
+
+com.fasterxml.jackson.*  - ObjectMapper, JsonProcessingException
+  Turning the push message (title, body, url) into JSON text; also used in tests.
+
+org.slf4j.Logger, org.slf4j.LoggerFactory
+  Writing log messages.
+
+Test-only imports: org.junit.jupiter.api.Test and Assertions (assertEquals, assertTrue,
+...), org.springframework.boot.test.context.SpringBootTest, AutoConfigureMockMvc,
+ActiveProfiles, MockMvc and its request builders.
+
+The file-by-file list in PART 10 says which of these each file imports and why.
+
+
+
+==========================================================================================
+PART 4  THE DATABASE: WHAT IT STORES, TABLE BY TABLE
+==========================================================================================
+
+4.1 What is a database? (simple words)
+------------------------------------------------------------------------------------------
+A database is a super-organised notebook. It is split into TABLES, like separate pages for
+"people", "jobs" and "bookings". Each table has COLUMNS (the headings, like Name, Email) and
+ROWS (one line per person or per job). Every row has a unique number called the ID (the
+PRIMARY KEY), like a roll number in class. When one table needs to point to a row in
+another table, it stores that row's ID; this pointer is called a FOREIGN KEY. For example,
+a booking row says "student_id = 6, shift_id = 12" instead of copying the student's name
+and the shift's details.
+
+4.2 Which database, and where it runs
+------------------------------------------------------------------------------------------
+  * MySQL 8 is the real database. It runs as a separate program (a server) on port 3306.
+    ShiftMate uses a database (schema) called "shiftmate".
+  * H2 is the quick-demo database. It runs inside the Java program's memory and is wiped
+    every time the program stops. You used this one with the "h2" profile.
+  The Java code is exactly the same for both; only the connection settings change.
+
+4.3 Who creates the tables?
+------------------------------------------------------------------------------------------
+We never wrote "CREATE TABLE" by hand. Hibernate reads our entity classes (in the domain
+package) and creates or updates the tables when the server starts:
+  * MySQL:  spring.jpa.hibernate.ddl-auto: update  -> create missing tables/columns, keep data.
+  * H2:     ddl-auto: create-drop                  -> fresh tables every start.
+The MySQL address also contains createDatabaseIfNotExist=true, so even the "shiftmate"
+database itself is created on the first run.
+
+Naming rule: Java field names in camelCase become snake_case column names. For example
+passwordHash -> password_hash, startAt -> start_at, filledCount -> filled_count.
+
+Types: Long -> BIGINT, String -> VARCHAR(length), int -> INT, double -> DOUBLE,
+boolean -> BIT/BOOLEAN, LocalDateTime -> DATETIME, BigDecimal(10,2) -> DECIMAL(10,2),
+enums are stored as their name (for example 'ACCEPTED'), never as a number, so the data is
+readable and adding a new value later cannot shuffle old values.
+
+4.4 The 14 tables
+------------------------------------------------------------------------------------------
+(PK = primary key, FK = foreign key, UK = unique, "not null" = must always have a value)
+
+TABLE 1: users  (entity User - every account: students, businesses and admins)
+  SIMPLE WORDS: the "everyone" page of the notebook: name, email, secret password
+  fingerprint, phone and what kind of user they are.
+  id              BIGINT PK, auto-numbered by the database (IDENTITY)
+  name            VARCHAR(100) not null   person's name (for a business: the owner/manager)
+  email           VARCHAR(150) not null UK  login email, always saved in lowercase
+  password_hash   VARCHAR(100) not null   BCrypt fingerprint of the password, NOT the password
+  phone           VARCHAR(20)
+  role            STUDENT / BUSINESS / ADMIN  (not null)
+  active          BOOLEAN not null, default true  (false = blocked by admin, cannot log in)
+  created_at      DATETIME not null       when the account was made
+  rating_avg      DOUBLE not null, default 3.0   the RATING SCORE out of 5 (feature 44).
+                                          Every new user starts at 3.0.
+  rating_count    INT not null, default 0  how many ratings this user has received
+  (The rating lives in users, not in students/businesses, because students and businesses
+  are both rated in exactly the same way. Admins are never rated.)
+
+TABLE 2: students  (entity Student, extends User)
+  SIMPLE WORDS: extra details that only students have.
+  id                        BIGINT PK and FK -> users.id  (same number as in users)
+  college                   VARCHAR(150)
+  home_lat, home_lng        DOUBLE   home location (latitude/longitude) for distances
+  max_travel_km             DOUBLE not null, default 10   how far they will travel
+  emergency_contact_name    VARCHAR(100)   e.g. "Rakesh Sharma (father)"
+  emergency_contact_phone   VARCHAR(20)
+  completed_shifts          INT   how many shifts they finished (shown to businesses)
+  no_shows                  INT   how many booked shifts they never came to (shown to
+                                  businesses as a warning)
+  (Their rating score is in the users table above.)
+
+TABLE 3: student_preferred_roles  (the @ElementCollection inside Student)
+  SIMPLE WORDS: the list of jobs a student likes. A student can like many jobs, so they
+  get their own little table.
+  student_id   BIGINT FK -> students.id
+  job_role     SERVER / HOST / KITCHEN_HELPER / CLEANING / EVENT_STAFF / RECEPTION /
+               CASHIER / SETUP_CREW
+  (one row per liked role)
+
+TABLE 4: businesses  (entity Business, extends User)
+  id              BIGINT PK and FK -> users.id
+  business_name   VARCHAR(150) not null   e.g. "Spice Route Kitchen"
+  business_type   HOTEL / RESTAURANT / BAR / CAFE / BANQUET_HALL / EVENT_ORGANISER
+  address         VARCHAR(300)
+  lat, lng        DOUBLE   the venue's location on the map
+  verified        BOOLEAN not null   an admin must verify before the business can post
+  (Their rating score is in the users table.)
+
+TABLE 5: admins  (entity Admin, extends User)
+  id   BIGINT PK and FK -> users.id   (admins need no extra columns)
+
+  WHY THREE EXTRA TABLES? This is called JOINED inheritance. In Java, Student, Business
+  and Admin all "are" Users (class Student extends User). In the database, the shared
+  fields live once in users, and each kind has its own table with only its own fields.
+  To load a student, Hibernate JOINs users and students on the same id.
+
+TABLE 6: availability_windows  (entity AvailabilityWindow)
+  SIMPLE WORDS: "I am free from Friday 6 PM to Saturday 3 AM." One row per free block.
+  id          BIGINT PK
+  student_id  BIGINT FK -> students.id (not null)
+  start_at    DATETIME not null
+  end_at      DATETIME not null   (can be the next day, for night shifts)
+
+TABLE 7: shifts  (entity Shift)
+  SIMPLE WORDS: a job notice posted by a business.
+  id               BIGINT PK
+  business_id      BIGINT FK -> businesses.id (not null)  who posted it
+  title            VARCHAR(120) not null   e.g. "Wedding reception - serving staff"
+  job_role         SERVER / HOST / ... (not null)
+  description      VARCHAR(2000)   dress code, food provided, etc.
+  start_at, end_at DATETIME not null
+  pay              DECIMAL(10,2) not null   rupees per student for the whole shift
+  slots            INT not null    how many students are needed
+  filled_count     INT not null    how many are booked (changed only by atomic updates)
+  status           OPEN / IN_PROGRESS / COMPLETED / CANCELLED
+  instant_book     BOOLEAN   strong matches are booked without waiting for approval
+  auto_replace     BOOLEAN, default true   refill cancelled slots automatically
+  min_rating       DOUBLE  lowest rating a student needs to apply (0 = anyone; the form
+                           allows 0 to 4.5)
+  address          VARCHAR(300)
+  lat, lng         DOUBLE not null   venue location (for distance and check-in)
+  offers_sent      INT   how many replacement offers were sent (limit 20)
+  created_at       DATETIME not null
+
+TABLE 8: applications  (entity Application)  - the most important table
+  SIMPLE WORDS: the link between ONE student and ONE shift. It remembers the whole story:
+  applied, accepted, checked in, checked out, cancelled, no-show...
+  id                    BIGINT PK
+  shift_id              BIGINT FK -> shifts.id (not null)
+  student_id            BIGINT FK -> students.id (not null)
+  UNIQUE (shift_id, student_id)   named uk_application_shift_student: a student can have
+                                  only ONE application row per shift
+  status                APPLIED / OFFERED / ACCEPTED / CHECKED_IN / COMPLETED / REJECTED /
+                        WITHDRAWN / CANCELLED / NO_SHOW / OFFER_DECLINED / OFFER_EXPIRED
+  match_score           INT   score (0-100) when they applied or got the offer
+  applied_at            DATETIME not null
+  decided_at            DATETIME   when accepted/rejected/withdrawn/offered
+  offer_expires_at      DATETIME   deadline of a replacement offer
+  check_in_at           DATETIME   when they scanned in
+  check_out_at          DATETIME   when they scanned out
+  cancelled_at          DATETIME
+  check_in_distance_m   DOUBLE     how far from the venue (metres) at check-in
+  late_check_in         BOOLEAN    checked in more than 15 minutes after the start
+  late_cancellation     BOOLEAN    cancelled less than 24 hours before the start
+  auto_completed        BOOLEAN    closed by the system because they forgot to check out
+  reminder_sent         BOOLEAN    the "starts in 2 hours" reminder was already sent
+
+TABLE 9: payments  (entity Payment)
+  SIMPLE WORDS: the money record for one booking.
+  id                   BIGINT PK
+  application_id       BIGINT FK -> applications.id, UNIQUE (one payment per booking)
+  amount               DECIMAL(10,2) not null   copied from the shift's pay
+  status               PENDING / FUNDED / RELEASED / REFUNDED / CANCELLED
+  created_at           DATETIME not null
+  funded_at, released_at, refunded_at   DATETIME   when each step happened
+
+TABLE 10: ratings  (entity Rating)
+  SIMPLE WORDS: stars and a comment that one person gives another: the student and the
+  business rate each other after a shift, and an admin can rate any student or business.
+  id              BIGINT PK
+  application_id  BIGINT FK -> applications.id   which booking it is about
+                                                 (EMPTY / NULL for ratings from an admin)
+  from_user_id    BIGINT FK -> users.id          who gave it
+  to_user_id      BIGINT FK -> users.id          who received it
+  stars           INT not null (1 to 5)
+  comment         VARCHAR(500)
+  created_at      DATETIME not null
+  UNIQUE (application_id, from_user_id)  named uk_rating_application_from: you can rate a
+                                         booking only once
+  Admin ratings have no booking, so the code itself keeps ONE rating per admin per user:
+  if the admin rates the same person again, the old row is updated (new stars, comment and
+  date) instead of adding a new row.
+
+TABLE 11: notifications  (entity Notification)
+  SIMPLE WORDS: the messages under the bell icon.
+  id          BIGINT PK
+  user_id     BIGINT FK -> users.id   who the message is for
+  type        WELCOME / NEW_MATCH / APPLICATION_RECEIVED / ACCEPTED / REJECTED / OFFER /
+              OFFER_TAKEN / CANCELLED_BY_STUDENT / SHIFT_CANCELLED / REMINDER /
+              CHECKED_IN / CHECKED_OUT / NO_SHOW / PAYMENT / RATING / SOS / ACCOUNT
+  title       VARCHAR(150) not null
+  message     VARCHAR(500)
+  link        VARCHAR(200)   which page to open when tapped, e.g. /student/my-shifts
+  seen        BOOLEAN not null   read or unread
+  created_at  DATETIME not null
+
+TABLE 12: push_subscriptions  (entity PushSubscription)
+  SIMPLE WORDS: the "postal address" of each phone/laptop that agreed to receive push
+  notifications.
+  id          BIGINT PK
+  user_id     BIGINT FK -> users.id
+  endpoint    VARCHAR(1000) not null   the push service address for that device
+  p256dh      VARCHAR(200) not null    the device's public encryption key
+  auth        VARCHAR(100) not null    the device's secret for encryption
+  created_at  DATETIME not null
+
+TABLE 13: sos_alerts  (entity SosAlert)
+  SIMPLE WORDS: a record of every time a student pressed the emergency button.
+  id              BIGINT PK
+  student_id      BIGINT FK -> students.id (not null)
+  application_id  BIGINT FK -> applications.id (optional: which shift they were on)
+  lat, lng        DOUBLE   where the student was
+  message         VARCHAR(300)   optional text, e.g. "Customer being aggressive"
+  created_at      DATETIME not null
+  resolved        BOOLEAN not null   an admin marked it as handled
+  resolved_at     DATETIME
+
+TABLE 14: app_settings  (entity AppSetting)
+  SIMPLE WORDS: a tiny key -> value list for server settings that must survive restarts.
+  setting_key    VARCHAR(100) PK   e.g. "vapid.public", "vapid.private"
+  setting_value  VARCHAR(2000)     the push notification key pair (generated on first use)
+
+4.5 How the tables are connected (relationships)
+------------------------------------------------------------------------------------------
+  users 1 --- 0..1 students      (same id: a user may be a student)
+  users 1 --- 0..1 businesses    (same id)
+  users 1 --- 0..1 admins        (same id)
+  students 1 --- * student_preferred_roles
+  students 1 --- * availability_windows
+  businesses 1 --- * shifts                 "a business posts many shifts"
+  shifts 1 --- * applications               "a shift receives many applications"
+  students 1 --- * applications             "a student makes many applications"
+  applications 1 --- 0..1 payments          "a booking has at most one payment"
+  applications 1 --- * ratings              (at most 2: one from each side)
+  users 1 --- * ratings (as giver) and 1 --- * ratings (as receiver)
+  users 1 --- * notifications
+  users 1 --- * push_subscriptions
+  students 1 --- * sos_alerts ; applications 1 --- * sos_alerts (optional link)
+  ("1 --- *" means one-to-many: one row on the left, many rows on the right.)
+
+4.6 Rules the database itself enforces (even if the Java code had a bug)
+------------------------------------------------------------------------------------------
+  * PRIMARY KEYS: every row has a unique id.
+  * FOREIGN KEYS: an application cannot point to a shift that does not exist.
+  * NOT NULL: e.g. a shift must have a start time and pay.
+  * UNIQUE email: two accounts cannot share an email.
+  * UNIQUE (shift_id, student_id): no double application to the same shift.
+  * UNIQUE (application_id, from_user_id): no double rating of the same booking.
+  * UNIQUE application_id in payments: one payment per booking.
+  * filled_count can only go up with "... WHERE filled_count < slots" (feature 32), so
+    the database itself never lets a shift be over-filled.
+
+4.7 Example: what is stored after one booking
+------------------------------------------------------------------------------------------
+Aman (user 7) is booked on "Dinner rush" (shift 7) at Spice Route Kitchen (user 3), which pays
+Rs. 800. (The id numbers are examples; they depend on the order rows were created.)
+  users:         (7, 'Aman Sharma', 'student@shiftmate.app', '$2a$10$...hash', ..., 'STUDENT')
+  users:         (... rating_avg 4.7, rating_count 6)   <- the rating score
+  students:      (7, 'Thapar Institute...', 30.3552, 76.3660, 8.0, ..., completed 6, ...)
+  shifts:        (7, business 3, 'Dinner rush - servers', 'SERVER', ..., pay 800.00,
+                  slots 2, filled_count 1, 'OPEN', ...)
+  applications:  (15, shift 7, student 7, 'ACCEPTED', match 92, applied_at ..., decided_at ...)
+  payments:      (9, application 15, 800.00, 'PENDING', ...)
+  notifications: (31, user 7, 'ACCEPTED', "You're booked: Dinner rush ...", seen false)
+After he scans in and out: the application becomes 'COMPLETED' with check_in_at and
+check_out_at filled in, the payment becomes 'RELEASED' (if the business had paid), and
+students.completed_shifts goes up by 1. When the business then rates him, users.rating_avg
+and users.rating_count change.
+
+4.8 What the database does NOT store (on purpose)
+------------------------------------------------------------------------------------------
+  * Real passwords (only BCrypt hashes).
+  * Login tokens (JWTs). The server can check a token without remembering it.
+  * QR check-in codes. They are recalculated from the time and a secret every time.
+  * Card, bank or UPI details. Payments are simulated, so none are ever asked for.
+  * Uploaded files or photos. (There are none.)
+  * Things that can be calculated: "is the shift full?" is filled_count == slots, so no
+    separate FULL status is saved and the two can never disagree.
+
+
+
+==========================================================================================
+PART 5  CONNECTION 1: HOW THE BACKEND TALKS TO THE DATABASE
+==========================================================================================
+
+SIMPLE WORDS:
+The backend is the kitchen; the database is the storeroom in another building. To fetch
+something, the kitchen picks up a telephone (JDBC), dials the storeroom's number (the JDBC
+URL), says its name and password, and asks in the storeroom's language (SQL). To save time,
+a few telephone lines are kept open all day (the connection pool). And instead of the cook
+speaking SQL himself, he has a translator (Hibernate) who turns "save this Shift object"
+into the right SQL sentence.
+
+5.1 The chain, from our code down to MySQL
+------------------------------------------------------------------------------------------
+  Our service code      ->  shifts.findById(12)            (a repository method)
+  Spring Data JPA       ->  creates the method body automatically
+  Hibernate (JPA)       ->  writes SQL: select ... from shifts s where s.id=?
+  HikariCP              ->  lends an open database connection
+  JDBC                  ->  sends the SQL as a PreparedStatement with the value 12
+  MySQL Connector/J     ->  turns it into MySQL's network protocol
+  Network, port 3306    ->  MySQL server runs the query and sends back rows
+  ...and back up again: rows -> JDBC ResultSet -> Hibernate builds a Shift object -> our code.
+
+5.2 The settings (backend/src/main/resources/application.yml)
+------------------------------------------------------------------------------------------
+  spring:
+    datasource:
+      url: ${DB_URL:jdbc:mysql://localhost:3306/shiftmate?createDatabaseIfNotExist=true
+            &useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata}
+      username: ${DB_USERNAME:root}
+      password: ${DB_PASSWORD:root}
+    jpa:
+      hibernate:
+        ddl-auto: update
+      open-in-view: true
+
+Reading the JDBC URL piece by piece:
+  jdbc:mysql://          use JDBC with the MySQL driver
+  localhost:3306         the MySQL server is on this computer, port 3306
+  /shiftmate             the database (schema) name
+  createDatabaseIfNotExist=true   create the "shiftmate" database on first run
+  useSSL=false           no encrypted connection needed on our own laptop
+  allowPublicKeyRetrieval=true    lets MySQL 8's default login method work without SSL
+  serverTimezone=Asia/Kolkata     read and write times in Indian time
+
+${DB_URL:...} means "use the environment variable DB_URL if it exists, otherwise use the
+value after the colon". So you can change the database without touching the code, e.g. in
+PowerShell: $env:DB_PASSWORD="mypassword"; mvn spring-boot:run
+
+ddl-auto: update    Hibernate creates missing tables and columns at startup.
+open-in-view: true  keeps the database session open until the JSON reply is written, so
+                    related data can still be loaded while building the reply.
+
+The quick-demo profile (application-h2.yml) replaces only the connection:
+  url: jdbc:h2:mem:shiftmate;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+  username: sa, password: (empty), ddl-auto: create-drop
+  mem: = keep it in memory; MODE=MySQL = behave like MySQL; DB_CLOSE_DELAY=-1 = keep the
+  database alive while the app runs; DATABASE_TO_LOWER = lower-case names like MySQL.
+  You switch it on with -Dspring-boot.run.profiles=h2 (or SPRING_PROFILES_ACTIVE=h2).
+
+5.3 The connection pool (HikariCP)
+------------------------------------------------------------------------------------------
+Spring Boot sees the datasource settings and the MySQL driver, and automatically creates a
+HikariCP DataSource. It opens connections at startup and keeps up to 10 ready. Each
+database job borrows one and gives it back immediately afterwards. Your log showed:
+  HikariPool-1 - Starting...
+  HikariPool-1 - Added connection conn0: url=jdbc:h2:mem:shiftmate user=SA
+  HikariPool-1 - Start completed.
+
+5.4 Entities: telling Hibernate how a class becomes a table
+------------------------------------------------------------------------------------------
+Example (simplified from Shift.java):
+
+  @Entity                              // this class is stored in the database
+  @Table(name = "shifts")              // in the table called "shifts"
+  @DynamicUpdate                       // UPDATE only the columns that changed
+  public class Shift {
+      @Id                              // the primary key
+      @GeneratedValue(strategy = GenerationType.IDENTITY)   // MySQL auto-increments it
+      private Long id;
+
+      @ManyToOne(optional = false)     // many shifts belong to one business
+      @JoinColumn(name = "business_id")    // foreign-key column
+      private Business business;
+
+      @Column(nullable = false, length = 120)
+      private String title;
+
+      @Enumerated(EnumType.STRING)     // save 'SERVER', not a number
+      private JobRole jobRole;
+
+      @Column(nullable = false, precision = 10, scale = 2)   // DECIMAL(10,2) for money
+      private BigDecimal pay;
+      ...
+  }
+
+Other mapping labels used in the project:
+  @OneToOne        Payment -> Application (one payment per booking)
+  @ElementCollection + @CollectionTable   Student's set of preferred roles in its own table
+  @Inheritance(strategy = InheritanceType.JOINED) on User   (see 4.4)
+  @UniqueConstraint on applications and ratings
+  a no-argument constructor in every entity (protected or public), because Hibernate needs
+  one to build objects from rows
+
+5.5 Repositories: asking for data without writing SQL
+------------------------------------------------------------------------------------------
+A repository is an interface. Spring Data JPA writes the class behind it at startup.
+
+  public interface UserRepository extends JpaRepository<User, Long> {
+      Optional<User> findByEmailIgnoreCase(String email);
+      boolean existsByEmailIgnoreCase(String email);
+      long countByRole(Role role);
+      List<User> findByRole(Role role);
+      List<User> findAllByOrderByCreatedAtDesc();
+  }
+
+Three ways we ask questions:
+  (a) FREE METHODS from JpaRepository: save(), findById(), findAll(), count(), delete().
+  (b) DERIVED QUERIES: Spring reads the method name and builds the query.
+      findByEmailIgnoreCase  ->  ... where email = ? (ignoring capital letters)
+      findByStudentIdAndEndAtAfterOrderByStartAtAsc(studentId, now)
+          -> availability windows of this student that end after now, sorted by start.
+      findTop50ByOrderByCreatedAtDesc -> the newest 50 SOS alerts.
+  (c) @Query with JPQL (SQL-like language that uses class and field names):
+      @Query("select a from Application a where a.student.id = :sid
+              and a.status in :statuses and a.shift.endAt > :now")
+      List<Application> findOpenBookings(...)
+  (d) @Modifying @Query for bulk changes:
+      update Notification n set n.seen = true where n.user.id = :uid and n.seen = false
+
+All values are passed as parameters (:sid, ?), never glued into the SQL text, so SQL
+injection attacks do not work.
+
+The 12 repositories: UserRepository, StudentRepository, BusinessRepository,
+ShiftRepository, ApplicationRepository, AvailabilityRepository, PaymentRepository,
+RatingRepository, NotificationRepository, PushSubscriptionRepository,
+SosAlertRepository, AppSettingRepository.
+
+5.6 Transactions: all or nothing
+------------------------------------------------------------------------------------------
+SIMPLE WORDS: when you buy a toy, two things must happen together: you give the money AND
+you get the toy. If one fails, the other must be undone. A transaction is that promise.
+
+Every service method that changes data has @Transactional. Inside it:
+  * Hibernate keeps track of every entity it loaded. If we change an object (for example
+    app.moveTo(ACCEPTED)), Hibernate notices and writes the UPDATE automatically when the
+    method ends. This is called "dirty checking", which is why many services never call
+    save() after changing something.
+  * If anything throws an exception (for example ApiException "All slots are filled"),
+    everything done in that method is rolled back (undone).
+  * Read-only methods use @Transactional(readOnly = true), which is a little faster.
+Example: accepting a student changes the application, adds 1 to the shift's filled_count,
+creates a payment row and a notification row. Either all four are saved or none are.
+
+5.7 The atomic slot claim (protecting the last place)
+------------------------------------------------------------------------------------------
+Problem: two students press "Book" for the last place at the same moment. If both
+programs read "3 of 4 filled", both would add one and the shift would have 5 of 4.
+Solution (ShiftRepository.claimSlot):
+  update Shift s set s.filledCount = s.filledCount + 1
+  where s.id = :id and s.filledCount < s.slots and s.status = :open
+The database does the check AND the +1 in one single step and locks the row while doing
+it. It returns how many rows were changed: 1 = you got the place, 0 = it was already full.
+After a successful claim, em.refresh(shift) (EntityManager) reloads the shift so Java sees
+the new number. releaseSlot() does "filled_count - 1 where filled_count > 0" when someone
+cancels. @DynamicUpdate on Shift makes sure other saves never write an old filled_count
+back over the new one.
+
+5.8 Filling the database with demo data (DataSeeder)
+------------------------------------------------------------------------------------------
+DataSeeder implements CommandLineRunner, so Spring runs it once after startup. If
+SEED_DEMO_DATA is true (default) and the users table is empty, it saves: 1 admin,
+5 businesses around Patiala (4 verified, New Moon Cafe not verified), 6 students (Aman,
+Priya, Rohit with no-shows, Simran, Karan, Neha), upcoming shifts (wedding, Friday night
+host, banquet kitchen, weekend brunch, night reception, birthday setup, and a "Dinner
+rush (check-in demo)" shift that starts about 30 minutes after launch), past completed
+shifts with ratings and payments, applications, and some notifications. Every demo
+password is password123 (hashed with BCrypt before saving). All times are relative to
+"now", so the demo always has upcoming shifts.
+
+5.9 What it looks like in the log (your real run)
+------------------------------------------------------------------------------------------
+  Bootstrapping Spring Data JPA repositories in DEFAULT mode.
+  Finished Spring Data repository scanning in 62 ms. Found 12 JPA repository interfaces.
+  HHH000412: Hibernate ORM core version 6.6.33.Final
+  HikariPool-1 - Added connection conn0: url=jdbc:h2:mem:shiftmate user=SA
+  Initialized JPA EntityManagerFactory for persistence unit 'default'
+  Demo data created. Log in with student@shiftmate.app / events@shiftmate.app / ...
+
+
+
+==========================================================================================
+PART 6  CONNECTION 2: HOW THE FRONTEND TALKS TO THE BACKEND
+==========================================================================================
+
+SIMPLE WORDS:
+The app on your phone and the server are like two friends passing notes. Each note has:
+  * an address on the outside (which desk it is for, e.g. /api/student/shifts),
+  * a verb (GET = "please give me", POST = "please do this / create this",
+    PUT = "please replace this", DELETE = "please remove this"),
+  * an ID card stuck on it (the login token),
+  * sometimes a message inside, written in JSON (a simple way to write data).
+The server always writes back a note with a number on top (200 = OK, 400 = your note was
+wrong, 401 = who are you?, 403 = you are not allowed, 404 = not found, 409 = clash, 500 =
+the server made a mistake) and data inside, again in JSON.
+
+There are three different "roads" between the frontend and the backend:
+  ROAD 1  HTTP requests (REST API)    - for everything you click.
+  ROAD 2  WebSocket (always open)     - so the server can send live alerts to you.
+  ROAD 3  Web Push (through Google/Apple/Mozilla) - notifications even when the app is
+          closed.
+
+------------------------------------------------------------------------------------------
+6.1 HTTP and JSON in one example
+------------------------------------------------------------------------------------------
+Request sent by the browser:
+  POST /api/auth/login HTTP/1.1
+  Content-Type: application/json
+  {"email": "student@shiftmate.app", "password": "password123"}
+
+Reply from the server:
+  HTTP/1.1 200 OK
+  Content-Type: application/json
+  {"token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3Ii...",
+   "me": {"id": 7, "name": "Aman Sharma", "role": "STUDENT", "student": {...}}}
+
+------------------------------------------------------------------------------------------
+6.2 The frontend side: api.js (one small helper used by every page)
+------------------------------------------------------------------------------------------
+  * BASE address: import.meta.env.VITE_API_URL or "" (empty = same server the page came
+    from, which is the normal case because Spring Boot serves the React app).
+  * getToken()/setToken(): read and write the token in localStorage under the key
+    "shiftmate_token".
+  * api(path, {method, body, auth}):
+      1. adds "Accept: application/json"; if there is a body, adds
+         "Content-Type: application/json" and turns the body into JSON text;
+      2. if logged in, adds "Authorization: Bearer <token>";
+      3. calls fetch(); if the network fails: "Can't reach the server. Check your internet
+         connection.";
+      4. 204 (no content) returns null; otherwise reads the JSON;
+      5. if the status is not OK, it throws an Error whose message is the server's
+         friendly "message" (for example "Wrong email or password"); a 401 on a
+         logged-in request automatically logs the user out.
+  * Short helpers: get(path), post(path, body), put(path, body), del(path).
+  Pages show these errors as toasts (small pop-up messages) or inside forms.
+
+------------------------------------------------------------------------------------------
+6.3 Logging in and staying logged in (auth.jsx)
+------------------------------------------------------------------------------------------
+  * AuthProvider is a React "context" that holds `me` (the logged-in user) for every page.
+  * login(email, password) -> POST /api/auth/login (without a token) -> saves the token,
+    stores `me`.
+  * register('student' | 'business', form) -> POST /api/auth/register/student|business.
+  * When the app opens and a token is already saved, it calls GET /api/me to get fresh
+    user data. If that fails (expired token or blocked account), it logs out.
+  * logout() deletes the token, clears `me` and deletes the offline "api" cache so the
+    next person on the same phone cannot see old data.
+  * homePathFor(me) sends students to /student, businesses to /business, admins to /admin.
+  * In App.jsx, RoleGate stops a student from opening /business pages and so on (the
+    server also blocks it - the frontend check is only for a nicer experience).
+
+------------------------------------------------------------------------------------------
+6.4 The backend side of every request
+------------------------------------------------------------------------------------------
+  1. Tomcat receives the HTTP request.
+  2. CORS check (SecurityConfig.corsConfigurationSource).
+  3. JwtAuthFilter (runs once per request):
+       reads "Authorization: Bearer ..." -> JwtService.parse(token) checks the signature
+       and the expiry -> loads the user from the database -> only if the account is
+       active, puts an AuthUser(id, email, role) with authority "ROLE_STUDENT" (or
+       ROLE_BUSINESS / ROLE_ADMIN) into Spring's SecurityContext.
+  4. Spring Security's URL rules (SecurityConfig.securityFilterChain) decide: allowed,
+     401 "Please log in to continue" or 403 "You don't have access to this".
+  5. Spring MVC's DispatcherServlet finds the right controller method by path and verb.
+  6. Spring fills the method's parameters:
+       @PathVariable("id") Long id            from /shifts/12
+       @RequestParam(name = "maxKm") Double   from ?maxKm=5
+       @Valid @RequestBody CreateShiftRequest from the JSON body (Jackson + validation)
+       @AuthenticationPrincipal AuthUser me   the logged-in user from step 3
+  7. The controller calls one service method (business rules + database work inside a
+     transaction).
+  8. The service returns a DTO record (never a database entity). Jackson writes it as JSON.
+  9. If anything threw an exception, GlobalExceptionHandler turns it into
+     {"message": "..."} with the right status code (see feature 63).
+
+Why DTOs instead of entities? Entities contain secrets (password_hash) and links to other
+objects that could go on forever (shift -> business -> shifts -> ...). DTOs are exactly the
+fields the screen needs. The Mapper class converts entities to DTOs and also applies
+privacy rules (for example, a student's phone number is only included after the business
+has booked them).
+
+------------------------------------------------------------------------------------------
+6.5 Where does the frontend come from? (serving the React app)
+------------------------------------------------------------------------------------------
+  * In production/demo: npm run build:backend puts index.html, the JavaScript, CSS, icons,
+    manifest.json and sw.js into backend/src/main/resources/static. Spring Boot serves
+    these files. WebConfig adds a rule: if the address is not a real file and not an API
+    or WebSocket address, send index.html. That is how refreshing a page like
+    /student/shifts/12 still works (React Router then shows the right screen).
+  * During frontend development: npm run dev runs Vite on port 5173. vite.config.js has a
+    proxy: calls to /api go to http://localhost:8080 and /ws goes to ws://localhost:8080,
+    so the browser thinks everything is one server.
+
+------------------------------------------------------------------------------------------
+6.6 ROAD 2: live notifications over WebSocket (STOMP)
+------------------------------------------------------------------------------------------
+SIMPLE WORDS: normally the app has to ask "anything new?". With the WebSocket the server
+can call the app the moment something happens ("You're booked!"), like a phone line that
+stays open.
+
+Frontend (live.js and Layout.jsx):
+  * After login, Layout calls connectLive(token). A STOMP Client connects to
+    ws://<same host>/ws (wss:// on https), sends the header
+    "Authorization: Bearer <token>" in the CONNECT frame, sends heartbeats every 20 seconds
+    and reconnects automatically after 5 seconds if the line drops.
+  * It subscribes to /user/queue/notifications. Each message (a notification as JSON) is
+    re-broadcast inside the page on a small event bus (liveBus).
+  * Layout listens: it adds 1 to the bell counter and shows a toast. Pages use
+    useLiveRefresh(...) to reload their data (e.g. the business's shift page reloads when
+    a student applies).
+
+Backend (WebSocketConfig and NotificationService):
+  * registry.addEndpoint("/ws") opens the door; enableSimpleBroker("/queue", "/topic")
+    keeps an in-memory "post room"; setUserDestinationPrefix("/user") gives private boxes.
+  * A ChannelInterceptor checks the token in the CONNECT frame with JwtService. If it is
+    missing or wrong, the connection is refused. If OK, the user's id becomes the
+    WebSocket "user name" (StompPrincipal).
+  * NotificationService.notify(...) calls
+    messaging.convertAndSendToUser("7", "/queue/notifications", dto) and Spring delivers it
+    only to user 7's open connections. This is done only after the database transaction
+    has committed.
+
+------------------------------------------------------------------------------------------
+6.7 ROAD 3: push notifications (even when the app is closed)
+------------------------------------------------------------------------------------------
+Turning it on (push.js -> backend):
+  1. User taps "Turn on" (NotificationSettings on the Profile page).
+  2. Browser asks permission (Notification.requestPermission()).
+  3. The app gets the server's public VAPID key: GET /api/push/public-key.
+  4. The service worker subscribes: pushManager.subscribe({userVisibleOnly: true,
+     applicationServerKey}). The browser returns a "subscription": an endpoint address at
+     the push service plus two keys (p256dh and auth).
+  5. POST /api/push/subscribe sends {endpoint, keys} -> ProfileService saves a row in
+     push_subscriptions (if the same device was registered for another account, it is
+     moved to the current user).
+Sending (backend):
+  6. NotificationService (after commit) calls WebPushService.sendToUser() in the
+     background (@Async). For each saved device: encrypt the JSON {title, body, url} with
+     WebPushEncryptor (RFC 8291), create a VAPID Authorization header (RFC 8292), and POST
+     it with HttpClient to the device's endpoint (headers TTL 86400, Urgency high,
+     Content-Encoding aes128gcm). A 404/410 reply means the device unsubscribed, so its row
+     is deleted.
+Showing (sw.js in the phone):
+  7. The push service wakes the service worker; its "push" event shows the notification
+     with the ShiftMate icon. Tapping it ("notificationclick") opens or focuses the app at
+     the right page (the url).
+Other endpoints: POST /api/push/test (send yourself a test), POST /api/push/unsubscribe.
+
+------------------------------------------------------------------------------------------
+6.8 Offline help (service worker caches)
+------------------------------------------------------------------------------------------
+  * The whole built app is pre-cached, so it opens even with a bad connection.
+  * Map tiles from tile.openstreetmap.org: CacheFirst, up to 300 tiles for 7 days.
+  * Some read-only API calls (/api/me, notifications, student applications/profile/
+    earnings/availability, business shifts/payments/profile): NetworkFirst with a 5-second
+    timeout; if offline, the last saved copy (up to 24 hours old) is shown.
+  * Page addresses always open index.html, except /api and /ws addresses.
+
+------------------------------------------------------------------------------------------
+6.9 Other outside connections
+------------------------------------------------------------------------------------------
+  * OpenStreetMap: the browser downloads map pictures (for the venue maps) directly; our
+    server is not involved.
+  * There is no payment company: paying is done inside ShiftMate (feature 49).
+  * Email: only the server talks to the SMTP server (feature 54).
+  * Geolocation and camera: the browser asks the phone; only the coordinates (lat, lng)
+    and the scanned text are sent to our server.
+
+------------------------------------------------------------------------------------------
+6.10 THE COMPLETE API (all 51 endpoints)
+------------------------------------------------------------------------------------------
+(Who: "anyone" = no login needed. Bodies are JSON.)
+
+AuthController
+  POST /api/auth/login                 anyone    {email, password} -> {token, me}
+  POST /api/auth/register/student      anyone    student form -> {token, me}
+  POST /api/auth/register/business     anyone    business form -> {token, me}
+  GET  /api/me                         logged in who am I (fresh profile)
+  GET  /api/health                     anyone    {"status":"ok"} (is the server alive?)
+
+StudentController  (/api/student/**, students only)
+  GET    /api/student/profile                     my profile
+  PUT    /api/student/profile                     update profile
+  GET    /api/student/availability                my upcoming free-time windows
+  POST   /api/student/availability                add a window {startAt, endAt} -> 201
+  DELETE /api/student/availability/{id}           remove a window -> 204
+  GET    /api/student/recommended                 top 10 shifts for me
+  GET    /api/student/shifts?role=&minPay=&date=&maxKm=   browse shifts with my match
+  GET    /api/student/shifts/{id}                 one shift with my match breakdown
+  POST   /api/student/shifts/{id}/apply           apply (or get booked instantly)
+  GET    /api/student/applications                all my applications/bookings
+  POST   /api/student/applications/{id}/withdraw  take back a pending application
+  POST   /api/student/applications/{id}/cancel    cancel a booking
+  POST   /api/student/applications/{id}/offer     answer a replacement offer {accept}
+  POST   /api/student/checkin                     check in/out {token or code+applicationId,
+                                                  lat, lng, accuracy}
+  GET    /api/student/earnings                    paid out, upcoming and payment list
+  POST   /api/student/sos                         emergency alert {applicationId, lat, lng,
+                                                  message}
+
+BusinessController  (/api/business/**, businesses only)
+  GET  /api/business/profile                      my business profile
+  PUT  /api/business/profile                      update it
+  GET  /api/business/shifts                       my shifts
+  POST /api/business/shifts                       post a new shift -> 201
+  GET  /api/business/shifts/{id}                  shift + all applicants (ranked)
+  POST /api/business/shifts/{id}/cancel           cancel the whole shift
+  POST /api/business/shifts/{id}/autofill         book the best applicants automatically
+  GET  /api/business/shifts/{id}/qr               the current check-in QR (changes every 15 s)
+  POST /api/business/applications/{id}/accept     book this applicant
+  POST /api/business/applications/{id}/reject     decline this applicant
+  GET  /api/business/payments                     all payments for my bookings
+  POST /api/business/payments/{id}/pay            pay for a booking (simulated): PENDING ->
+                                                  FUNDED (held until check-out)
+
+CommonController  (any logged-in user, except public-key)
+  POST /api/ratings                               rate the other side {applicationId,
+                                                  stars, comment} -> 201
+  GET  /api/ratings/received                      ratings I received
+  GET  /api/notifications                         my latest 50 notifications
+  GET  /api/notifications/unread-count            {count}
+  POST /api/notifications/read-all                mark all as read
+  POST /api/notifications/{id}/read               mark one as read
+  GET  /api/push/public-key                       anyone: the server's VAPID public key
+  POST /api/push/subscribe                        save this device for push
+  POST /api/push/unsubscribe                      remove this device
+  POST /api/push/test                             send me a test notification
+
+AdminController  (/api/admin/**, admins only)
+  GET  /api/admin/stats                           numbers and chart data
+  GET  /api/admin/businesses                      all businesses (unverified first)
+  POST /api/admin/businesses/{id}/verify          {verified: true/false}
+  GET  /api/admin/users                           all users (newest first)
+  POST /api/admin/users/{id}/active               {active: true/false} block/unblock
+  POST /api/admin/users/{id}/rating               {stars 1-5, comment} rate a student or
+                                                  business; rating again replaces the
+                                                  admin's earlier rating
+  GET  /api/admin/sos                             latest 50 SOS alerts
+  POST /api/admin/sos/{id}/resolve                mark an alert as handled
+
+Plus the WebSocket endpoint /ws (STOMP), not counted above.
+
+
+
+==========================================================================================
+PART 7  HOW THE BACKEND CODE IS ORGANISED INSIDE
+==========================================================================================
+
+7.1 The packages (folders) and what lives in each
+------------------------------------------------------------------------------------------
+All backend code is under backend/src/main/java/com/shiftmate/.
+
+  web/         CONTROLLERS - the reception desks. They receive requests and pass them on.
+               (AuthController, StudentController, BusinessController, CommonController,
+               AdminController)
+  service/     SERVICES - the managers. All business rules and database work live here,
+               inside transactions. (20 classes)
+  repository/  REPOSITORIES - the storeroom clerks. Interfaces for reading/writing tables.
+               (12 interfaces)
+  domain/      ENTITIES and ENUMS - the shapes of the things we store (User, Shift,
+               Application, ...) and the fixed lists (Role, JobRole, statuses).
+  dto/         DATA TRANSFER OBJECTS - the exact shapes of JSON going in (Requests.java)
+               and out (Responses.java).
+  core/        PURE ALGORITHMS - plain Java with no Spring and no database: matching,
+               QR codes, distance, time ranges, cryptography, web push.
+               Because they are pure, they are easy to test and explain.
+  config/      SETUP - security, JWT, WebSocket, serving the React app, app settings,
+               shared beans, demo data.
+  exception/   ERROR HANDLING - ApiException and the GlobalExceptionHandler.
+  ShiftMateApplication.java - the main() method that starts everything.
+
+The rule: web -> service -> repository -> database. Controllers never talk to
+repositories directly, and the core package never talks to the database.
+
+7.2 Dependency injection (how classes get the helpers they need)
+------------------------------------------------------------------------------------------
+SIMPLE WORDS: instead of every manager hiring their own helpers, there is one big
+company (Spring) that hires everyone at startup and hands each manager the helpers they
+asked for in their constructor.
+HOW: classes marked @Service, @Component, @RestController or @Configuration are created by
+Spring once (singletons). Their constructor parameters are filled automatically:
+    public AuthService(UserRepository users, PasswordEncoder encoder, JwtService jwt,
+                       NotificationService notifications) { ... }
+@Bean methods in SecurityConfig and BeansConfig create objects that are not our own
+classes or that need settings: the BCrypt PasswordEncoder, QrTokenCodec (with the QR
+secret and 15-second period), the MatchingStrategy (WeightedMatchingStrategy) and the
+"taskExecutor" thread pool.
+
+7.3 Settings in one typed object (AppProperties)
+------------------------------------------------------------------------------------------
+@ConfigurationProperties(prefix = "app") on the AppProperties record reads all app.*
+values from application.yml into nested records: Jwt, Qr, Matching, Payment, Push.
+Services ask for AppProperties instead of reading text keys.
+
+Environment variables you can change without touching code:
+  DB_URL, DB_USERNAME, DB_PASSWORD   database connection
+  SPRING_PROFILES_ACTIVE=h2          use the in-memory database
+  PORT (8080)                        web server port
+  SEED_DEMO_DATA (true)              create demo data in an empty database
+  JWT_SECRET                         secret for login tokens (32+ characters)
+  QR_SECRET                          secret for QR codes
+  ENFORCE_LOCATION (true)            GPS check at check-in (false for classroom demos)
+  CHECKIN_RADIUS_METERS (300)        how close to the venue students must be
+  MAIL_HOST, MAIL_PORT (587), MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM   email server
+  VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT   push keys (auto-made if empty)
+  CORS_ORIGINS (*)                   websites allowed to call the API
+  APP_TIMEZONE (Asia/Kolkata)        time zone of all shift times
+Fixed settings in application.yml: JWT expiry 72 hours; QR period 15 s, grace windows 2,
+check-in opens 60 min before start, late after 15 min; offer lasts 15 min, max 20 offers
+per shift, late cancel = under 24 h, instant book needs score 60+, new-shift alerts go to
+students with score 70+.
+
+7.4 State machines (statuses that can only move in allowed directions)
+------------------------------------------------------------------------------------------
+SIMPLE WORDS: like a board game where you may only move forward along the arrows. A
+completed shift can never go back to "applied".
+
+ShiftStatus:
+  OPEN -> IN_PROGRESS -> COMPLETED
+  OPEN -> CANCELLED
+ApplicationStatus:
+  APPLIED -> ACCEPTED | REJECTED | WITHDRAWN | OFFERED | CANCELLED
+  OFFERED -> ACCEPTED | OFFER_DECLINED | OFFER_EXPIRED | CANCELLED
+  ACCEPTED -> CHECKED_IN | CANCELLED | NO_SHOW
+  CHECKED_IN -> COMPLETED
+  WITHDRAWN, OFFER_DECLINED, OFFER_EXPIRED -> APPLIED | OFFERED   (can try again)
+  COMPLETED, REJECTED, CANCELLED, NO_SHOW -> nothing (final)
+Each enum has canMoveTo(next). Entities change status only through moveTo(next), which
+throws InvalidTransitionException for an illegal move; the user then sees "That action
+isn't possible right now. Refresh and try again." (409). ApplicationStatus.BOOKED is the
+set {ACCEPTED, CHECKED_IN} = "must turn up".
+
+7.5 The Strategy design pattern (matching)
+------------------------------------------------------------------------------------------
+MatchingStrategy is an interface with one method: evaluate(StudentInput, ShiftInput).
+WeightedMatchingStrategy is today's implementation (35/25/30/10 weights). MatchingService
+only knows the interface, so a different scoring rule could be plugged in by changing one
+@Bean line in BeansConfig.
+
+7.6 Other patterns used
+------------------------------------------------------------------------------------------
+  Repository pattern      Spring Data repositories hide SQL.
+  DTO pattern             dto/Requests and dto/Responses; Mapper converts.
+  Inheritance             abstract User -> Student, Business, Admin (JPA JOINED).
+  Observer / publish-subscribe   WebSocket topics, push subscriptions, after-commit hooks,
+                                 the frontend liveBus.
+  Facade                  NotificationService: one call -> database + live + push + email.
+
+7.7 Time zone
+------------------------------------------------------------------------------------------
+ShiftMateApplication.main() sets the default time zone to APP_TIMEZONE (Asia/Kolkata)
+before Spring starts, and the MySQL URL uses serverTimezone=Asia/Kolkata. So "7 PM" always
+means 7 PM in India, even if the server runs on a cloud machine set to UTC.
+
+7.8 Logging
+------------------------------------------------------------------------------------------
+Important events and failures are logged (email fallback, push failures, background job
+errors, unexpected exceptions with full stack traces). Users never see stack traces.
+
+
+
+==========================================================================================
+PART 8  EVERY FEATURE, ONE BY ONE
+==========================================================================================
+
+Each feature has the same shape:
+  KID VERSION   - one or two sentences for a 10-year-old
+  WHY           - what problem it solves
+  HOW IT WORKS  - the real steps
+  WHERE         - Frontend (screen/file), Backend (endpoint -> class.method),
+                  Database (tables/columns)
+
+------------------------------------------------------------------------------------------
+A. ACCOUNTS AND SECURITY
+------------------------------------------------------------------------------------------
+
+FEATURE 1: Landing page
+  KID VERSION: The front door of the app. It says what ShiftMate is and has two big
+  buttons: "I'm a student" and "I'm hiring".
+  WHY: new visitors must understand the idea and know where to start.
+  HOW IT WORKS: a static React page with a picture of the phone app, a fake rotating QR
+  graphic, three feature boxes (smart matching, QR check-in, auto-replacement), "how it
+  works" steps for both sides, and links to Log in / Register (?as=student or
+  ?as=business). (The old "Install ShiftMate on this device" link was removed.)
+  WHERE: Frontend pages/Landing.jsx (route "/"). No backend call.
+
+FEATURE 2: Student registration
+  KID VERSION: Making your student account: name, phone, email, password, college and an
+  emergency contact (like a parent's phone number).
+  WHY: we need to know who the student is, how to reach them and who to call in an
+  emergency.
+  HOW IT WORKS:
+    1. Register page, "I'm a student" tab. The form is sent to
+       POST /api/auth/register/student.
+    2. Validation: name required (max 100), valid email (max 150), password 6 to 72
+       characters, optional phone/college/emergency contact with maximum lengths.
+    3. AuthService.registerStudent: email is trimmed and lower-cased; if it already exists
+       -> 409 "An account with this email already exists". The password is BCrypt-hashed.
+       The rating score starts at 3.0 out of 5 with 0 ratings (User.NEW_USER_RATING).
+    4. Saved: one row in users (role STUDENT) and one in students (same id).
+    5. A WELCOME notification: "Add your home location and when you're free...".
+    6. Reply: a JWT token + the profile, so the student is logged in immediately.
+  WHERE: Frontend pages/Register.jsx; Backend AuthController -> AuthService.registerStudent;
+  Database users, students, notifications.
+
+FEATURE 3: Business registration
+  KID VERSION: A hotel or restaurant makes its account and shows where it is on a map.
+  WHY: businesses must give their name, type and exact location (needed for distances and
+  for the check-in GPS check).
+  HOW IT WORKS: "I'm hiring" tab: owner name, phone, email, password, business name, type
+  (hotel, restaurant, bar, cafe, banquet hall, event organiser), address, and a map pin or
+  "use my current location" (lat/lng are required). AuthService.registerBusiness saves it
+  with verified = false, rating 3.0, sends the business a WELCOME note ("Our team will verify your
+  business shortly...") and sends every admin a "New business to verify" notification.
+  WHERE: Frontend pages/Register.jsx + components/MapView.jsx; Backend
+  POST /api/auth/register/business -> AuthService.registerBusiness; Database users,
+  businesses, notifications.
+
+FEATURE 4: Login
+  KID VERSION: Type your email and password; if they are right, you get a secret ID card
+  (token) that lets you in.
+  WHY: to make sure only you can use your account.
+  HOW IT WORKS: POST /api/auth/login {email, password}. AuthService.login finds the user
+  by email (ignoring capitals), compares the password with BCrypt, and if anything is
+  wrong answers 401 "Wrong email or password" (same message for wrong email or wrong
+  password, so attackers cannot learn which emails exist). Blocked accounts get 403 "This
+  account has been deactivated. Contact support." On success JwtService.generate() makes a
+  token valid for 72 hours. The login page also has one-tap demo buttons (Student,
+  Business, Admin) that fill in demo accounts.
+  WHERE: Frontend pages/Login.jsx, auth.jsx; Backend AuthController.login ->
+  AuthService.login, JwtService; Database users (read only).
+
+FEATURE 5: Staying logged in, and logging out
+  KID VERSION: The app remembers your ID card in a little drawer, so you don't have to log
+  in every time. Logging out throws the card away.
+  WHY: convenience, and safety on shared phones.
+  HOW IT WORKS: the token is kept in localStorage. When the app opens it calls GET /api/me
+  to load fresh data; if the token is expired or the account was blocked, the app logs out.
+  Logout deletes the token and the offline data cache.
+  WHERE: auth.jsx, api.js; AuthController.me -> ProfileService.me.
+
+FEATURE 6: Role-based protection (who can open what)
+  KID VERSION: Students can't open the business office, and businesses can't open the
+  admin room.
+  WHY: security and privacy.
+  HOW IT WORKS: two layers. (1) Server: SecurityConfig URL rules by role, plus ownership
+  checks inside services (a business can only see/change its own shifts, applications and
+  payments - e.g. "This shift belongs to another business"; a student only their own
+  applications - "This is not your application"). (2) Frontend: RoleGate in App.jsx
+  redirects users away from pages of other roles.
+  WHERE: SecurityConfig, JwtAuthFilter, every service's loadOwned/loadForStudent/
+  loadForBusiness helpers; App.jsx.
+
+FEATURE 7: Password safety
+  KID VERSION: We never write down your password; we only keep a scrambled fingerprint.
+  WHY: if the database is ever stolen, passwords are still safe.
+  HOW IT WORKS: BCryptPasswordEncoder.encode() at registration (and for demo users),
+  matches() at login. Only password_hash is stored.
+  WHERE: SecurityConfig.passwordEncoder(), AuthService, DataSeeder; users.password_hash.
+
+FEATURE 8: Blocking accounts (deactivation)
+  KID VERSION: An admin can put an account "on pause"; that person can't log in or use the
+  app until it is switched back on.
+  WHY: to stop misuse (fake businesses, abusive users).
+  HOW IT WORKS: Admin clicks Deactivate -> POST /api/admin/users/{id}/active {active:false}
+  -> users.active = false. Login then answers 403, and JwtAuthFilter ignores tokens of
+  inactive users, so even an old token stops working. Admins cannot deactivate themselves
+  or other admins. Matching skips inactive students (findByActiveTrue).
+  WHERE: AdminDashboard.jsx; AdminService.setActive; users.active.
+
+------------------------------------------------------------------------------------------
+B. PROFILES
+------------------------------------------------------------------------------------------
+
+FEATURE 9: Student profile (home, travel distance, liked jobs, emergency contact)
+  KID VERSION: Tell ShiftMate where you live, how far you can travel and which jobs you
+  like, so it can find the best jobs for you.
+  WHY: the matching algorithm needs this information.
+  HOW IT WORKS: Profile page: name, phone (hint: "Shared with a business only after they
+  book you"), college, home location, a slider "How far can you travel?" (1 to 50 km,
+  default 10), preferred roles (chips), emergency contact name and phone.
+  PUT /api/student/profile -> ProfileService.updateStudent (latitude and longitude must
+  be given together).
+  HOME LOCATION WITHOUT A MAP: there is no map on this page any more. The student stands
+  at home or the hostel and taps "Use my current location"; the phone's GPS gives the
+  latitude and longitude. A grey box then says "Location saved (30.3552, 76.3660)" with a
+  "Remove" link, or "Not set yet". The location is saved with "Save profile".
+  The page also shows the RATING card (a ring with the score, e.g. 4.7, an explanation,
+  and counters: rating with number of ratings, completed shifts, no-shows), the ratings
+  received ("Your ratings"; admin ratings show as "ShiftMate team") and push notification
+  settings.
+  WHERE: pages/student/StudentProfile.jsx; StudentController -> ProfileService; students,
+  student_preferred_roles.
+
+FEATURE 10: Availability (when I am free)
+  KID VERSION: Like colouring your free hours on a calendar: "I'm free tonight 6 PM to
+  2 AM".
+  WHY: so students only see shifts that fit their time, and the score knows how much of a
+  shift they can cover.
+  HOW IT WORKS: Availability page with quick-add buttons ("Tonight 6 PM - 2 AM", "Tomorrow
+  night", "Friday night", "Saturday night", "Sunday daytime") or custom From/Until.
+  POST /api/student/availability -> ProfileService.addAvailability checks: end after start,
+  not already in the past, at most 72 hours per block. Night windows can cross midnight
+  because we store full date-times. The list shows upcoming windows (past ones are hidden
+  automatically) with Remove (DELETE /api/student/availability/{id}, only your own).
+  WHERE: pages/student/Availability.jsx; ProfileService; availability_windows.
+
+FEATURE 11: Business profile
+  KID VERSION: The business can fix its name, type, address and map location, and see the
+  stars students gave it.
+  HOW IT WORKS: GET/PUT /api/business/profile -> ProfileService.updateBusiness (location
+  required). The page also lists student reviews (GET /api/ratings/received) and has push
+  settings.
+  WHERE: pages/business/BusinessProfile.jsx; ProfileService; businesses, ratings.
+
+FEATURE 12: Business verification by an admin
+  KID VERSION: Before a new business can post jobs, a grown-up from ShiftMate checks that
+  it is real.
+  WHY: student safety - no fake or dangerous "businesses".
+  HOW IT WORKS: new businesses have verified = false. ShiftService.create refuses to post:
+  403 "Your business is waiting for admin verification...". The admin dashboard lists
+  "Businesses waiting for verification" with a Verify button -> POST
+  /api/admin/businesses/{id}/verify {verified:true}. The business gets a notification (and
+  email): "Your business is verified - you can now post shifts". Admin can also Unverify.
+  Students see a "Verified" badge next to the business name on the shift page.
+  WHERE: AdminDashboard.jsx; AdminService.setVerified; businesses.verified.
+
+FEATURE 13: Ratings shown on profiles
+  KID VERSION: Your profile shows the stars and comments others gave you.
+  HOW IT WORKS: GET /api/ratings/received -> RatingRepository.findReceived (newest first).
+  Average and count are also stored on students.rating_avg/rating_count and
+  businesses.rating_avg/rating_count, so shift cards can show "4.6 (12)" without counting
+  every time.
+  WHERE: StudentProfile.jsx, BusinessProfile.jsx; RatingService.received; ratings.
+
+------------------------------------------------------------------------------------------
+C. SHIFTS (POSTED BY BUSINESSES)
+------------------------------------------------------------------------------------------
+
+FEATURE 14: Posting a shift
+  KID VERSION: The business fills a form: "We need 4 servers on Friday from 7 PM to 1 AM,
+  we pay Rs. 1,200 each."
+  WHY: this is how work appears on ShiftMate.
+  HOW IT WORKS: New shift form: title, job role, start and end date-time, pay per student,
+  number of students, description, a "Minimum rating" slider (anyone, or 0.5 to 4.5 in
+  steps of 0.5; hint: "New students start at 3.0"), "Instant book" and
+  "Auto-replacement" checkboxes, venue ("At my business" or "Somewhere else" with map pin /
+  current location), and for bars a required checkbox confirming students will not serve
+  alcohol. POST /api/business/shifts -> ShiftService.create checks:
+    - business must be verified,
+    - end after start; start at least 5 minutes in the future; at most 90 days ahead;
+      at most 16 hours long,
+    - pay between Rs. 100 and Rs. 1,00,000; 1 to 50 students; minimum rating 0 to 5,
+    - bars must confirm no alcohol service ("Bars must confirm that students will not serve
+      alcohol"),
+    - the venue location must be known (uses the business location if not given).
+  The shift is saved with status OPEN, filled_count 0, offers_sent 0.
+  WHERE: pages/business/NewShift.jsx; BusinessController.create -> ShiftService.create;
+  shifts.
+
+FEATURE 15: Telling the best students about a new shift
+  KID VERSION: As soon as a job is posted, ShiftMate taps the shoulders of the 15 students
+  who fit it best: "New shift for you!"
+  WHY: shifts get filled fast without the business calling anyone.
+  HOW IT WORKS: after saving, MatchingService.studentsToNotify(shift, 70, 15) scores every
+  active student; eligible students with a score of 70 or more are sorted and the top 15
+  get a NEW_MATCH notification: "New shift for you: <title> - <business> - <time> - Rs. -
+  92% match".
+  WHERE: ShiftService.create; MatchingService; notifications.
+
+FEATURE 16: Business dashboard
+  KID VERSION: The business's home screen: how many shifts are coming, how many places are
+  still empty, and a card for each shift.
+  HOW IT WORKS: GET /api/business/shifts (newest first) and the profile. Shows counts
+  (upcoming shifts, open slots, completed), tabs Upcoming / Past, a "Post a shift" button,
+  and a banner if the business is not verified yet. Reloads on live notifications.
+  WHERE: pages/business/BusinessHome.jsx; ShiftService.forBusiness.
+
+FEATURE 17: Business shift page (managing one shift)
+  KID VERSION: The control room for one shift: who is booked, who is waiting, and buttons
+  to accept people, show the check-in QR or cancel.
+  HOW IT WORKS: GET /api/business/shifts/{id} -> ShiftService.detailForBusiness returns the
+  shift and all applications. Pending applicants get a fresh match score. They are sorted:
+  checked-in, booked, completed, offered, applied (each group by score). The page shows:
+    - progress bar "1 of 4 booked, 0 checked in",
+    - Booked team (with phone numbers, payment status, check-in time and distance),
+    - Replacement offers sent (who, and when the offer expires),
+    - Applicants with a rating ring (e.g. 4.9) and a match ring, "5 ratings" or "new
+      student", no-show warnings, Accept / Decline,
+    - History, and "Rate" buttons for completed students,
+    - buttons: Show check-in QR, Auto-fill best matches, Cancel shift.
+  WHERE: pages/business/ShiftManage.jsx; ShiftService, ApplicationService.toBusinessDto.
+
+FEATURE 18: Business cancels a whole shift
+  KID VERSION: If the party is called off, the business can cancel the shift and everyone
+  is told.
+  HOW IT WORKS: POST /api/business/shifts/{id}/cancel. Only OPEN shifts (not started).
+  Status -> CANCELLED. Every application that was APPLIED, OFFERED or ACCEPTED becomes
+  CANCELLED, payments are refunded (or cancelled if never paid), and each student gets
+  "Shift cancelled ... This doesn't affect your rating." (booked students also
+  get an email).
+  WHERE: ShiftService.cancel; shifts, applications, payments, notifications.
+
+------------------------------------------------------------------------------------------
+D. MATCHING (THE "BRAIN")
+------------------------------------------------------------------------------------------
+
+FEATURE 19: The match score (0 to 100)
+  KID VERSION: For every student and every shift, ShiftMate gives a mark out of 100, like
+  a test score, showing how good a fit it is.
+  WHY: so students see the best jobs first and businesses see the best students first.
+  HOW IT WORKS (WeightedMatchingStrategy.evaluate): four parts, each between 0 and 1:
+    Availability  35%  how much of the shift is inside your free time
+                       (0.5 if you have not entered any free time)
+    Distance      25%  1 - 0.7 x (distance / your travel limit), never below 0
+                       (0.5 if your home location is unknown)
+    Rating        30%  your rating score / 5   (a new student: 3.0 / 5 = 0.6)
+    Role fit      10%  1.0 if it is one of your liked jobs, 0.4 if not
+                       (0.7 if you have not chosen any)
+  score = round(100 x (0.35 x availability + 0.25 x distance + 0.30 x rating/5 +
+          0.10 x role))
+  This is the "smart scoring": a student with better ratings gets a higher match score.
+  EXAMPLE: fully free (1.0), 1.8 km away with a 10 km limit (1 - 0.7 x 0.18 = 0.874),
+  rating 4.7 (4.7 / 5 = 0.94), liked job (1.0):
+     0.35 + 0.2185 + 0.282 + 0.10 = 0.9505 -> 95 out of 100.
+  The same student with a new user's 3.0 (0.6) would get 0.35 + 0.2185 + 0.18 + 0.10 =
+  0.8485 -> 85. The difference is exactly (4.7 - 3.0) / 5 x 30 = about 10 points.
+  MatchingService rounds the rating to one decimal first, exactly as it is shown on the
+  screen.
+  The weights must add up to exactly 1, otherwise WeightedMatchingStrategy refuses to start.
+  WHERE: core/WeightedMatchingStrategy.java, core/MatchingStrategy.java (interface),
+  service/MatchingService.java (prepares the inputs from the database).
+
+FEATURE 20: Hard rules ("You can't take this shift") with a reason
+  KID VERSION: Even with a good score, some things are a clear "no", and the app tells you
+  why and how to fix it.
+  HOW IT WORKS: checked in this order, the first one that fails gives the reason:
+    1. You are already booked on a shift at the same time -> "Clashes with another shift
+       you have accepted".
+    2. The business set a minimum rating and yours is lower -> "Needs a rating of 4.0 or
+       more". (A minimum of 0 means anyone can apply; exactly the minimum is enough.)
+    3. The venue is farther than your travel limit -> "Too far (12.4 km, your limit is 10
+       km)".
+    4. You entered free time but none of it covers the shift -> "Outside your
+       availability".
+  The shift page shows the reason in orange and a link: "Fix it by updating your
+  availability or travel distance". Applying is blocked on the server too.
+  WHERE: WeightedMatchingStrategy; ShiftDetail.jsx, MatchBadge.jsx.
+
+FEATURE 21: How "free time covers the shift" is measured
+  KID VERSION: If a shift is 6 hours and you're free for 3 of them, you cover half.
+  HOW IT WORKS: core/TimeRange is a time interval [start, end). coveredBy(windows) first
+  sorts and merges overlapping free windows (so nothing is counted twice), then adds up the
+  minutes that fall inside the shift and divides by the shift length (maximum 1.0).
+  overlaps() checks clashes: two ranges overlap if each starts before the other ends.
+  Night shifts work because full date-times are used, not just "7 PM".
+  WHERE: core/TimeRange.java; tested in CoreLogicTest.
+
+FEATURE 22: Distance (Haversine formula)
+  KID VERSION: Measuring how far the venue is from your home in a straight line, like a
+  bird flying.
+  HOW IT WORKS: core/Geo.distanceKm uses the Haversine formula with the Earth's radius
+  6371.0088 km to turn two GPS points (latitude, longitude) into kilometres.
+  distanceMeters() is used for the 300 m check-in rule.
+  WHERE: core/Geo.java; used by matching, browsing (maxKm filter) and check-in.
+
+FEATURE 23: Browse shifts ("Find shifts" tab - a list, no map)
+  KID VERSION: A shop window of all open jobs, sorted so the best ones for you come first,
+  with filters.
+  HOW IT WORKS: GET /api/student/shifts?role=&minPay=&date=&maxKm= ->
+  ShiftService.browse: loads all OPEN shifts that haven't started, applies the filters,
+  scores each one for you (loading your free time and bookings once - StudentContext - to
+  stay fast), and sorts: eligible first, then higher score, then sooner start. Each card
+  shows role, title, business and its rating, time, distance, booked count, pay, match %
+  badge, "Instant book" tag, and your own status if you already applied. The page has an
+  "Only shifts I can take" checkbox. The old List/Map switch and the map were removed, so
+  this tab is a simple list.
+  WHERE: pages/student/Browse.jsx, components/ShiftCard.jsx, MatchBadge.jsx;
+  ShiftService.browse.
+
+FEATURE 24: Recommended shifts ("Shift offers / best for you" on home)
+  KID VERSION: The home screen shows up to 10 jobs that fit you perfectly right now.
+  HOW IT WORKS: GET /api/student/recommended = browse() with no filters, keeping only
+  shifts that are eligible, not full and not already applied to; maximum 10.
+  The student home also shows a greeting, the rating ring (e.g. 4.7) with the word
+  "Rating", shifts done, number of ratings (or "No ratings yet"), money earned,
+  pending applications, waiting replacement offers (with countdown), next booked shifts,
+  and a reminder to add free time.
+  WHERE: pages/student/StudentHome.jsx; ShiftService.recommended.
+
+FEATURE 25: Shift details for students (with the match breakdown)
+  KID VERSION: Open a job to see everything about it, a map of the venue, and exactly why
+  your score is what it is.
+  HOW IT WORKS: GET /api/student/shifts/{id} -> ShiftService.detailForStudent. The page
+  shows date/time, place and distance from home, booked count, auto-replacement tag,
+  description, a small venue map with a 300 m circle (the check-in zone - this map was
+  kept), "Your match" with four bars (availability %, distance km, rating as a star and the number, e.g. 4.7,
+  role fit %) and the line "Based on your availability, distance, rating and roles", the
+  business's stars ("3.0 new" for a new business), "needs a rating of 4.0+" if the
+  shift has a minimum, any reason you can't take it,
+  and the action buttons (feature 26 and later).
+  WHERE: pages/student/ShiftDetail.jsx, StudentActions.jsx; ShiftService.
+
+------------------------------------------------------------------------------------------
+E. APPLYING AND BOOKING
+------------------------------------------------------------------------------------------
+
+FEATURE 26: Apply for a shift
+  KID VERSION: Put up your hand: "I'd like this job!"
+  HOW IT WORKS: POST /api/student/shifts/{id}/apply -> ApplicationService.apply:
+    1. The shift must be OPEN and not started ("This shift is no longer taking
+       applications").
+    2. If you already have a row for this shift: an open offer -> "Accept it from My
+       Shifts"; an active application -> 409 "You have already applied"; a withdrawn/
+       declined/expired one can be re-used (moved back to APPLIED).
+    3. Matching runs with "treat as available" = true (applying means "I'm free then"). If
+       not eligible, the reason is returned as an error.
+    4. A new applications row is saved with status APPLIED and the match score.
+    5. If it is an instant-book shift -> feature 28. Otherwise the business gets
+       "New applicant: Aman Sharma ... (92% match, rating 4.7)" (with "on the
+       waitlist" added if the shift is full).
+  The app shows "Application sent - we will notify you when the business decides."
+  WHERE: ShiftDetail.jsx; StudentController.apply -> ApplicationService.apply;
+  applications, notifications.
+
+FEATURE 27: Withdraw an application (and apply again later)
+  KID VERSION: Put your hand down if you changed your mind before the business decided.
+  HOW IT WORKS: POST /api/student/applications/{id}/withdraw. Only APPLIED ones -> status
+  WITHDRAWN. You can apply again later (WITHDRAWN -> APPLIED is allowed). No penalty.
+  WHERE: StudentActions.jsx, MyShifts.jsx; ApplicationService.withdraw.
+
+FEATURE 28: Instant booking
+  KID VERSION: Some businesses say "If you fit really well, you're hired straight away!"
+  WHY: busy businesses do not want to approve every student by hand.
+  HOW IT WORKS: if the shift has instant_book = true, your score is 60 or more and the
+  shift is not full, the server immediately claims a slot (feature 32) and marks you
+  ACCEPTED, creates the payment and tells both sides ("Instant booking: Aman Sharma ...").
+  WHERE: ApplicationService.apply / markAccepted; app.matching.instant-book-min-score = 60.
+
+FEATURE 29: Business accepts or declines an applicant
+  KID VERSION: The business picks who joins the team.
+  HOW IT WORKS:
+    Accept: POST /api/business/applications/{id}/accept -> only APPLIED applications on an
+      OPEN shift; checks the student is not booked elsewhere at the same time ("... is
+      already booked for another shift at this time"); claims a slot atomically (409 "All
+      slots for this shift are already filled" if none left); status ACCEPTED, decided_at
+      set, a PENDING payment is created, the student gets "You're booked: ... Scan the QR
+      code at the venue to check in." (notification + email).
+    Decline: POST /api/business/applications/{id}/reject -> status REJECTED, the student
+      gets "Not selected this time ... Keep applying!".
+  WHERE: ShiftManage.jsx; ApplicationService.accept / reject; applications, shifts,
+  payments, notifications.
+
+FEATURE 30: Auto-fill best matches
+  KID VERSION: One button that picks the best applicants for all empty places.
+  HOW IT WORKS: POST /api/business/shifts/{id}/autofill -> ApplicationService.autoFill:
+  takes all APPLIED applicants, recalculates their scores, keeps eligible ones, sorts by
+  score (highest first) and books them one by one with the atomic claim until the shift is
+  full. Returns how many were booked: "Booked 1 best-matching student".
+  WHERE: ShiftManage.jsx; ApplicationService.autoFill.
+
+FEATURE 31: No double booking (clash check)
+  KID VERSION: You can't be in two places at once, so ShiftMate won't book you on two
+  shifts at the same time.
+  HOW IT WORKS: the student's current bookings (ACCEPTED or CHECKED_IN, not yet ended) are
+  loaded (ApplicationRepository.findOpenBookings). Matching marks overlapping shifts as not
+  eligible, and accept/offer acceptance call MatchingService.hasClash() again just before
+  booking.
+  WHERE: MatchingService.context / hasClash; TimeRange.overlaps.
+
+FEATURE 32: The last place can't be taken twice (atomic slot claim)
+  KID VERSION: If two people grab the last cookie at the same time, only one gets it.
+  HOW IT WORKS: explained in 5.7 - one SQL update "filled_count + 1 WHERE filled_count <
+  slots AND status = OPEN"; it returns 1 (you got it) or 0 (full). Tested by
+  ShiftFlowIntegrationTest.lastSlotCannotBeBookedTwice.
+  WHERE: ShiftRepository.claimSlot / releaseSlot; ApplicationService.claimSlot;
+  shifts.filled_count.
+
+------------------------------------------------------------------------------------------
+F. CANCELLATIONS AND AUTOMATIC REPLACEMENT
+------------------------------------------------------------------------------------------
+
+FEATURE 33: A student cancels a booking (late cancellations are flagged)
+  KID VERSION: You can cancel. If it is at the last minute, the business is told it was a
+  late cancellation, because they are left in trouble.
+  HOW IT WORKS: POST /api/student/applications/{id}/cancel. Only ACCEPTED bookings, and
+  only before the shift starts ("This shift has already started. Please contact the
+  business directly."). If the start is less than 24 hours away, it is a late cancellation:
+  the app first warns "The shift starts in less than 24 hours. The business will be told
+  this is a late cancellation."; the server sets late_cancellation = true on the
+  application. Then: status CANCELLED, payment refunded/cancelled, the slot is released
+  (filled_count - 1), the business is told (with email) - "... cancelled <shift> on <date>
+  (less than 24 hours before the start)" - and, if auto-replace is on, feature 34 starts.
+  It no longer lowers any score (there is no reliability score any more); the business
+  can still give a low rating.
+  WHERE: StudentActions.jsx; ApplicationService.cancelBooking; applications, shifts,
+  payments.
+
+FEATURE 34: Automatic replacement offers
+  KID VERSION: When someone drops out, ShiftMate automatically asks the next best student,
+  "Do you want this place? You have 15 minutes to say yes."
+  WHY: businesses don't have to find a replacement themselves; this is the main problem
+  ShiftMate solves.
+  HOW IT WORKS (ReplacementService.fillVacancies(shiftId, wanted)):
+    1. Only if the shift is OPEN, auto-replace is on, and it starts more than 10 minutes
+       from now.
+    2. Real vacancies = slots - filled_count - offers still waiting. At most 20 offers per
+       shift ever (offers_sent). It only offers as many places as were freed ("wanted"),
+       so a shift that was never full doesn't suddenly send offers for every empty place.
+    3. Candidates (MatchingService.replacementCandidates, minimum score 50): students who
+       applied but were not picked come first (they already said they are free), then all
+       other eligible active students, each group by score.
+    4. Each chosen student's application becomes OFFERED (a new row is made if needed) with
+       offer_expires_at = now + 15 minutes (or the shift start, if sooner).
+    5. Notification + push + email: "Shift offer: ... You're a 92% match. Accept by 9:15 PM."
+  WHERE: ReplacementService, MatchingService; applications.status = OFFERED,
+  offer_expires_at; shifts.offers_sent.
+
+FEATURE 35: Answering an offer (accept, decline or let it expire)
+  KID VERSION: Say yes or no before the timer runs out. If you say no or wait too long,
+  the next student is asked.
+  HOW IT WORKS: the offer card shows "Offer expires in 11:40" (a live countdown) with
+  Accept shift / Decline. POST /api/student/applications/{id}/offer {accept}:
+    - expired already -> OFFER_EXPIRED and the next student is asked;
+    - decline -> OFFER_DECLINED and the next student is asked;
+    - accept -> clash check, then atomic claim; if someone else was faster ->
+      OFFER_EXPIRED ("Sorry, this offer is no longer available"); otherwise ACCEPTED,
+      payment created, the business gets "Replacement found: ..." (with email).
+  Unanswered offers are expired by the scheduler every minute (feature 62), which also asks
+  the next students. Tested by ShiftFlowIntegrationTest.cancellationOffersTheSlotTo...
+  WHERE: StudentActions.jsx, StudentHome.jsx, MyShifts.jsx (Offers tab);
+  ApplicationService.respondToOffer; LifecycleService.expireOffers.
+
+
+------------------------------------------------------------------------------------------
+G. THE DAY OF THE SHIFT
+------------------------------------------------------------------------------------------
+
+FEATURE 36: Reminder 2 hours before
+  KID VERSION: Like an alarm: "Your shift starts at 7 PM - don't forget!"
+  HOW IT WORKS: every minute, LifecycleService.sendReminders finds ACCEPTED bookings whose
+  shift starts within the next 2 hours and whose reminder_sent is false, sets
+  reminder_sent = true (so it is sent only once) and notifies the student (with push and
+  email): "Starts at 7:00 PM: <title> ... Scan the QR code at the venue to check in."
+  WHERE: LifecycleService; ApplicationRepository.findNeedingReminder;
+  applications.reminder_sent.
+
+FEATURE 37: The rotating check-in QR code (shown by the business)
+  KID VERSION: At the door, the business shows a QR code on a phone or tablet. It changes
+  every 15 seconds, like a magic password, so a photo sent to a friend stops working
+  almost straight away.
+  WHY: to prove the student is really at the venue (no "my friend checked in for me").
+  HOW IT WORKS:
+    1. Business taps "Show check-in QR". The page calls GET /api/business/shifts/{id}/qr
+       and asks again each time the code expires (the modal shows "New code in 8s" and a
+       progress bar).
+    2. CheckInService.currentQr: only the owner, not for cancelled/completed shifts, and
+       only from 60 minutes before the start ("The check-in QR opens 60 minutes before the
+       shift starts (...)").
+    3. QrTokenCodec: time is cut into 15-second "windows" (window = seconds since 1970 / 15).
+       token = "SM1.<shiftId>.<window>.<signature>", where signature = the first 16 bytes
+       of HMAC-SHA256(server secret, "qr:<shiftId>:<window>"), written in Base64-URL.
+    4. QrImageService draws the token as a PNG QR picture (ZXing). The reply also has
+       secondsLeft and the 6-digit code (feature 38).
+    Nothing is saved in the database: the server can always recalculate the signature.
+  WHERE: components/QrDisplay.jsx (business screen); CheckInService.currentQr,
+  core/QrTokenCodec, QrImageService.
+
+FEATURE 38: The 6-digit backup code
+  KID VERSION: If the camera does not work, the student can type the 6 numbers shown under
+  the QR code instead.
+  HOW IT WORKS: QrTokenCodec.code() takes HMAC-SHA256(secret, "code:<shiftId>:<window>"),
+  picks 4 bytes using "dynamic truncation" (the same trick Google Authenticator uses,
+  from RFC 4226) and keeps the last 6 digits. It also changes every 15 seconds. The student
+  chooses which booking (the "Which shift?" box) and types the code.
+  WHERE: CheckIn.jsx ("Enter code" tab); QrTokenCodec.code / verifyCode.
+
+FEATURE 39: Student check-in (QR + GPS + time checks)
+  KID VERSION: The student scans the code with ShiftMate. The app also checks the phone is
+  really near the venue (within 300 metres) and that it's the right time.
+  HOW IT WORKS:
+    1. Check-in page: "Scan QR" (camera, html5-qrcode) or "Enter code".
+    2. The app gets the phone's GPS position (getPosition: high accuracy, 15-second
+       timeout) and sends POST /api/student/checkin {token} or {code, applicationId} plus
+       {lat, lng, accuracy}.
+    3. CheckInService.scan checks, in order:
+       a) the token's signature and age: the current window or up to 2 older ones are
+          accepted (about 30 to 45 seconds), so slow phones still work but screenshots
+          don't ("This QR code is invalid or expired. Scan the live code on the venue's
+          screen.");
+       b) you are booked for that shift ("You are not booked for this shift");
+       c) distance from the venue (Haversine) is at most 300 m, unless ENFORCE_LOCATION is
+          false ("You seem to be 2140 m from the venue. Check-in only works within 300 m
+          of it.");
+       d) the time: not earlier than 60 minutes before the start, not after the end.
+    4. Success: status CHECKED_IN, check_in_at = now, check_in_distance_m saved. If it is
+       more than 15 minutes after the start, late_check_in = true (the business sees a
+       "Late" badge) and the business gets "Aman Sharma checked in (late)".
+    5. The phone shows "You're checked in ... Scan the same QR code again when you finish
+       to check out." plus My shifts and SOS buttons.
+  Signatures are compared with Crypto.constantTimeEquals so timing tricks can't guess them.
+  WHERE: pages/student/CheckIn.jsx, components/QrScanner.jsx, utils.getPosition;
+  CheckInService.scan, QrTokenCodec.verifyToken/verifyCode, Geo; applications.
+
+FEATURE 40: Check-out
+  KID VERSION: Scan the same code again when you leave; that means "I finished my job".
+  HOW IT WORKS: the same endpoint. If the booking is already CHECKED_IN, it becomes
+  COMPLETED with check_out_at = now, students.completed_shifts + 1, and
+  PaymentService.releaseFor (feature 48). The business gets "<name>
+  checked out ... Please rate them." and the student "Shift complete - great work! Rate
+  <business>...".
+  WHERE: CheckInService.scan.
+
+FEATURE 41: Shift start (and the "short-staffed" warning)
+  KID VERSION: When the clock reaches the start time, the shift is marked "in progress".
+  Anyone still waiting for an answer is told "sorry, not this time".
+  HOW IT WORKS: LifecycleService.startShifts every minute: OPEN shifts whose start time has
+  passed -> IN_PROGRESS; pending APPLIED applications -> REJECTED; OFFERED -> OFFER_EXPIRED.
+  If fewer students are booked than needed, the business gets "Shift started
+  short-staffed ... started with 2 of 4 students."
+  WHERE: LifecycleService.startShifts.
+
+FEATURE 42: No-show detection
+  KID VERSION: If a booked student never scanned in, the app notices after the shift and
+  marks "did not come". Businesses see the no-show count next to the student's name.
+  HOW IT WORKS: LifecycleService.markNoShows: bookings still ACCEPTED 30 minutes after the
+  shift ENDED -> NO_SHOW; students.no_shows + 1; the payment is refunded to the business
+  (or cancelled if never paid); both sides are notified ("Marked as no-show ... Businesses
+  can see no-shows on your profile." with email to the student).
+  WHERE: LifecycleService.markNoShows; applications, students, payments.
+
+FEATURE 43: Auto-complete forgotten check-outs
+  KID VERSION: If a student worked but forgot to scan out, the app closes the shift for
+  them 2 hours after it ended, so they still get paid.
+  HOW IT WORKS: LifecycleService.autoComplete: bookings still CHECKED_IN 2 hours after the
+  end -> COMPLETED with check_out_at = the scheduled end, auto_completed = true, completed
+  counter updated, payment released. Shifts still IN_PROGRESS 2 hours after the end
+  -> COMPLETED.
+  WHERE: LifecycleService.autoComplete.
+
+------------------------------------------------------------------------------------------
+H. TRUST AND SAFETY
+------------------------------------------------------------------------------------------
+
+FEATURE 44: Rating score (out of 5, new users start at 3.0)
+  KID VERSION: Everyone gets a star score, like on a shopping app. When you are new, you
+  start in the middle with 3 stars, so you are not top and not bottom. After that, your
+  score is the average of all the stars people have given you. Do good work, get good
+  stars, and your score goes up.
+  WHY: businesses want good students and students want good venues. One simple number,
+  out of 5, is easy for everyone to understand.
+  HOW IT WORKS (domain/User.java - so students AND businesses use the same code):
+    * A new account: rating_avg = 3.0 (User.NEW_USER_RATING), rating_count = 0.
+    * A new rating arrives (addRating):
+         rating_avg   = (rating_avg x rating_count + stars) / (rating_count + 1)
+         rating_count = rating_count + 1
+      Because rating_count is 0 at the start, the 3.0 is not counted, so the first
+      rating simply becomes the score.
+    * An admin changes a rating they gave before (replaceRating):
+         rating_avg = (rating_avg x rating_count - old stars + new stars) / rating_count
+      (rating_count stays the same - it is still one rating).
+  EXAMPLE: a new student is at 3.0. A business gives 4 stars -> 4.0 (1 rating). The admin
+  gives 5 stars -> (4 + 5) / 2 = 4.5 (2 ratings). The admin changes it to 3 stars ->
+  (4 + 3) / 2 = 3.5 (still 2 ratings).
+  WHERE IT IS USED:
+    - 30% of every match score (feature 19, "smart scoring"),
+    - a business can set a minimum rating for a shift (feature 20),
+    - shown as a ring with the number (RatingRing in MatchBadge.jsx: green from 4.0,
+      amber from 3.0, red below) on the student home and profile, next to every applicant
+      for businesses, and as stars ("3.0 new" when nobody has rated yet) on shift cards,
+      shift pages, the business home/profile and the admin's user list.
+  Completed shifts and no-shows are still counted and shown to businesses next to the
+  rating, but they don't change the number.
+  WHERE: domain/User.java (ratingAvg, ratingCount, addRating, replaceRating); users table;
+  components/MatchBadge.jsx (RatingRing), components/ui.jsx (Stars).
+
+FEATURE 45: Ratings after a shift (student <-> business)
+  KID VERSION: After the job, the student gives the business 1 to 5 stars, and the
+  business gives the student 1 to 5 stars, with an optional comment.
+  HOW IT WORKS: "Rate" opens RateModal -> POST /api/ratings {applicationId, stars,
+  comment}. RatingService.rate: only after the booking is COMPLETED, only by the student or
+  the business of that booking ("You weren't part of this shift"), only once (409 "You
+  have already rated this shift"; also protected by a unique constraint). The receiver's
+  rating score is updated with to.addRating(stars) (feature 44). The receiver is notified:
+  "You got a 5-star rating ...".
+  WHERE: components/RateModal.jsx; CommonController -> RatingService; ratings, users.
+
+FEATURE 45b: Admin ratings (the ShiftMate team rates students and businesses)
+  KID VERSION: The teacher can give stars too. The ShiftMate team can rate any student or
+  business, for example to thank someone who helped at short notice, or to warn about
+  bad behaviour.
+  HOW IT WORKS: admin dashboard -> Users table -> "Rate" next to a student or business ->
+  the same star window (RateModal) with the note "Your rating is added to this user's
+  rating score. Rating the same user again replaces your earlier rating." ->
+  POST /api/admin/users/{id}/rating {stars, comment} -> AdminService.rateUser:
+    1. the user must exist and must not be an admin ("Only students and businesses can be
+       rated"); stars must be 1 to 5 (@Min(1) @Max(5) in AdminRatingRequest, else 400),
+    2. it looks for this admin's earlier rating of this user
+       (RatingRepository.findFirstByApplicationIsNullAndFromUserIdAndToUserId),
+    3. found -> replaceRating(old, new) and the row is updated (Rating.update);
+       not found -> a new ratings row with NO application, and addRating(stars),
+    4. the user is notified: "The ShiftMate team rated you 5/5 - Your rating score is now
+       4.5 / 5 ...",
+    5. the reply is the updated user row, so the table shows the new stars at once.
+  Only admins can call it (/api/admin/** is admin-only; a student gets 403).
+  On the student or business profile the rating shows as "ShiftMate team" with the line
+  "Rating from an administrator".
+  WHERE: pages/admin/AdminDashboard.jsx, components/RateModal.jsx (the "send" option);
+  AdminController.rate -> AdminService.rateUser; ratings, users, notifications.
+
+FEATURE 46: Phone number privacy
+  KID VERSION: A business can see a student's phone number only after it has booked that
+  student.
+  WHY: protects students from unwanted calls.
+  HOW IT WORKS: Mapper.phoneVisible(status) is true only for ACCEPTED, CHECKED_IN and
+  COMPLETED; otherwise the phone field in the JSON sent to the business is empty. The
+  profile page tells students this.
+  WHERE: service/Mapper.java, ApplicationService.toBusinessDto.
+
+FEATURE 47: SOS emergency button
+  KID VERSION: If something feels wrong at work, the student presses a red SOS button.
+  ShiftMate's team and the venue manager get an alert with the student's location, and the
+  phone offers a one-tap call to 112 (India's emergency number).
+  HOW IT WORKS: available on a checked-in booking. The SOS window takes an optional message
+  and gets the GPS position. POST /api/student/sos {applicationId, lat, lng, message} ->
+  SafetyService.raise saves a row in sos_alerts and notifies every admin and the business
+  (live + push + email) with the student's name, shift, phone, a Google Maps link and the
+  message. The student sees "Help request sent to ShiftMate and the venue. If you are in
+  danger, call 112 now." The admin dashboard shows open SOS alerts at the top in red with
+  one-tap call links for the student, the emergency contact and the venue, and a Resolve
+  button (feature 58).
+  WHERE: components/StudentActions.jsx (SosButton); StudentController.sos ->
+  SafetyService.raise; sos_alerts, notifications.
+
+------------------------------------------------------------------------------------------
+I. MONEY
+------------------------------------------------------------------------------------------
+
+FEATURE 48: Payment tracking (the life of a payment)
+  KID VERSION: Like a piggy bank with a lock. The business puts the money in before the
+  shift ("secured"). When the student finishes, the lock opens and the money goes to the
+  student ("paid out"). If the student doesn't come, the money goes back to the business.
+  HOW IT WORKS (PaymentService), statuses:
+    PENDING   created when a student is booked (amount = the shift's pay)
+    FUNDED    the business paid; money is held until the shift is done
+    RELEASED  the student checked out (or was auto-completed)
+    REFUNDED  booking cancelled or no-show after the business had paid
+    CANCELLED booking cancelled before any money was paid
+  Special case: if a student checks out while the payment is still PENDING, the business
+  gets "Payment due for <name> ... Please pay Rs. 800." (with email); when it pays later,
+  the money is released straight away. Students get "Your pay is secured" and "Rs. 800
+  released" notifications.
+  WHERE: PaymentService (createFor, releaseFor, refundFor); payments table.
+
+FEATURE 49: Paying (simulated - no real money)
+  KID VERSION: The business presses "Pay" and says "yes" in a small window. ShiftMate
+  writes down "paid, money held" in its book. No real money moves - it is like pretend
+  money in a game.
+  HOW IT WORKS:
+    1. Payments page -> "Pay" next to a booking that is "Awaiting payment".
+    2. A confirm window: "Pay for this booking?", the student's name and shift, and
+       "Payments are simulated inside ShiftMate, so no real money is transferred."
+    3. "Pay Rs. 1,000" -> POST /api/business/payments/{id}/pay -> PaymentService.pay:
+       the payment must belong to this business ("This payment belongs to another
+       business") and still be PENDING ("This payment is already funded"). It becomes
+       FUNDED with funded_at = now. If the shift is already completed it is RELEASED at
+       once; otherwise the student gets "Your pay is secured".
+    4. The toast says "Payment done - the money is held until the student checks out".
+  Razorpay (the old real payment window) was removed, so there are no keys to set.
+  The page shows totals: To pay, Held, Paid to students.
+  WHERE: pages/business/Payments.jsx; BusinessController.pay -> PaymentService.pay;
+  payments.status, funded_at.
+
+FEATURE 50: Student earnings
+  KID VERSION: A page that shows how much money you have earned and how much is coming.
+  HOW IT WORKS: GET /api/student/earnings -> PaymentService.earnings: "released" = sum of
+  RELEASED payments; "upcoming" = FUNDED + PENDING; plus the list of payments with labels
+  (Awaiting payment / Secured / Paid out / Refunded / Cancelled).
+  WHERE: pages/student/Earnings.jsx; PaymentService.earnings.
+
+------------------------------------------------------------------------------------------
+J. NOTIFICATIONS
+------------------------------------------------------------------------------------------
+
+FEATURE 51: In-app notifications (the bell)
+  KID VERSION: A bell with a red number showing how many new messages you have. Tap it to
+  read them.
+  HOW IT WORKS: every important event calls NotificationService.notify(user, type, title,
+  message, link, alsoEmail), which saves a row in notifications (titles cut to 150
+  characters, messages to 500). The top bar asks GET /api/notifications/unread-count on
+  every page change. The Notifications page loads the latest 50 and marks all as read
+  (POST /api/notifications/read-all). Each notification has a link to the right page.
+  Text helpers in Fmt.java write dates like "Fri 20 Nov, 7:00 PM" and money with the rupee
+  symbol and commas (1,200).
+  The 17 notification types are listed in 4.4 (table 11).
+  WHERE: components/Layout.jsx, pages/Notifications.jsx; NotificationService,
+  NotificationRepository; notifications.
+
+FEATURE 52: Live notifications
+  KID VERSION: Messages pop up on the screen the moment something happens, without
+  refreshing.
+  HOW IT WORKS: explained in 6.6 (WebSocket + STOMP). They are sent only after the database
+  transaction has committed (TransactionSynchronization.afterCommit), so you are never told
+  about something that was undone. Open pages also reload their data.
+  WHERE: live.js, Layout.jsx; WebSocketConfig, NotificationService.
+
+FEATURE 53: Push notifications on the phone
+  KID VERSION: Even when ShiftMate is closed, your phone can buzz: "Shift offer! Accept by
+  9:15 PM."
+  HOW IT WORKS: explained in 6.7. The Profile page has a "Push notifications" card with
+  Turn on / Send test / Turn off, and explains if notifications are blocked or unsupported.
+  On iPhone it only works after adding ShiftMate to the Home Screen (iOS 16.4 or newer).
+  The server's VAPID keys are generated once and stored in app_settings (or taken from
+  VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY).
+  WHERE: components/NotificationSettings.jsx, push.js, sw.js; WebPushService, core/webpush/*;
+  push_subscriptions, app_settings.
+
+FEATURE 54: Emails
+  KID VERSION: For the most important news, ShiftMate also sends an email.
+  HOW IT WORKS: when notify(..., alsoEmail = true) is used, EmailService.send runs in the
+  background with subject "ShiftMate: <title>". Used for: booking confirmed, replacement
+  offer, replacement found, student cancelled, shift cancelled (for booked students),
+  reminders, no-shows, payment due, business verification, SOS. Without MAIL_HOST the email
+  is only written to the log ("[email not configured] ...").
+  WHERE: EmailService; spring.mail settings.
+
+------------------------------------------------------------------------------------------
+K. ADMIN
+------------------------------------------------------------------------------------------
+
+FEATURE 55: Admin dashboard and statistics
+  KID VERSION: The headteacher's office: numbers and charts showing how ShiftMate is doing.
+  HOW IT WORKS: GET /api/admin/stats -> AdminService.stats:
+    students, businesses (and how many wait for verification), open shifts, completed
+    shifts, total shifts,
+    fill rate = filled places / total places (cancelled shifts not counted),
+    no-show rate = no-shows / (completed + no-shows),
+    total paid to students = sum of RELEASED payments,
+    open SOS alerts,
+    "Shifts by day" from 6 days ago to 7 days ahead (LinkedHashMap keeps the days in order),
+    "Shifts by role" (EnumMap with every role, even those with 0).
+  Shown as stat tiles and two Recharts bar charts.
+  WHERE: pages/admin/AdminDashboard.jsx; AdminService.stats; queries in ShiftRepository,
+  ApplicationRepository, PaymentRepository.
+
+FEATURE 56: Verify / unverify businesses
+  See feature 12. GET /api/admin/businesses lists unverified businesses first.
+
+FEATURE 57: User list, search and block/unblock
+  HOW IT WORKS: GET /api/admin/users (newest first) shows name, role, email, rating
+  (stars with the number, e.g. "4.7 (7)" or "3.0 new"; "-" for admins), details
+  (verified for businesses) and status. A search box filters by name, email or business
+  name (in the browser). Buttons: Rate (feature 45b), Deactivate/Activate (feature 8),
+  Unverify.
+  WHERE: AdminDashboard.jsx; AdminService.users / setActive / rateUser.
+
+FEATURE 58: Handling SOS alerts
+  HOW IT WORKS: GET /api/admin/sos (latest 50). Open alerts appear in a red box with the
+  student, shift, message, time, call links (student, emergency contact, venue) and a map
+  link. Resolve -> POST /api/admin/sos/{id}/resolve sets resolved = true and resolved_at.
+  WHERE: AdminDashboard.jsx; AdminService.resolveSos; sos_alerts.
+
+------------------------------------------------------------------------------------------
+L. APP AND PLATFORM FEATURES
+------------------------------------------------------------------------------------------
+
+FEATURE 59: No "install app" button (removed on purpose)
+  KID VERSION: ShiftMate is used straight from the web browser, like any website. There is
+  no "put it on your home screen" button any more.
+  WHAT WAS REMOVED: the "Install ShiftMate on this device" link on the landing page, the
+  "Install app" button in the top bar, the "Install ShiftMate" row on profile pages, the
+  iPhone "Add to Home Screen" hints and the file install.js.
+  WHAT STAYS AND WHY: the service worker (needed for push notifications and fast loading)
+  and manifest.json (name, icons and colours, also used for notification icons). main.jsx
+  calls preventDefault() on Chrome's "beforeinstallprompt" event, so Chrome does not show
+  its own install banner either.
+  WHERE: main.jsx, vite.config.js (manifest), src/sw.js, public/icons.
+
+FEATURE 60: Works with a weak connection (offline caching)
+  See 6.8. The app, map tiles (for venue maps) and some data are cached by the service
+  worker.
+
+FEATURE 61: Maps (only where they are needed)
+  KID VERSION: A real map shows where a venue is, and businesses tap the map to show where
+  they are.
+  HOW IT WORKS: Leaflet with OpenStreetMap tiles. Two kinds of map are left:
+    - VenueMap: a venue pin with a 300 m circle on a shift's details page,
+    - LocationPicker: tap the map to place a pin, used by businesses (registration,
+      business profile, "Somewhere else" venue on a new shift).
+  Default centre: Patiala (30.3398, 76.3869).
+  REMOVED: the map on the "Find shifts" tab (the List/Map switch with price pins) and the
+  map on the student profile (students now use "Use my current location" instead). The
+  old ShiftsMap component and its price/home pins were deleted from MapView.jsx.
+  WHERE: components/MapView.jsx, utils.js (DEFAULT_CENTER).
+
+FEATURE 62: The background scheduler (every minute)
+  KID VERSION: A helper robot that wakes up every minute and does the time-based chores.
+  HOW IT WORKS: LifecycleScheduler.tick() runs 20 seconds after start and then 60 seconds
+  after each run. It runs five jobs, each in its own transaction and its own try/catch (so
+  one failing job never stops the others): expire offers + ask the next students (35),
+  reminders (36), start shifts (41), no-shows (42), auto-complete (43). It can be switched
+  off with app.scheduler-enabled=false (used in tests).
+  WHERE: service/LifecycleScheduler.java, service/LifecycleService.java.
+
+FEATURE 63: Friendly error messages and input checks
+  KID VERSION: When something goes wrong, the app explains it in plain words instead of
+  showing scary computer text.
+  HOW IT WORKS: services throw ApiException with a status and a safe message
+  (ApiException.badRequest / notFound / forbidden / conflict / unauthorized).
+  GlobalExceptionHandler (@RestControllerAdvice) turns every exception into
+  {"message": "..."}:
+    ApiException -> its own status and message
+    validation errors -> 400 "<Field name> <problem>" (e.g. "Pay must be greater than or
+      equal to 100")
+    unreadable JSON / wrong types -> 400 "Some fields have an invalid format"
+    InvalidTransitionException -> 409 "That action isn't possible right now. Refresh..."
+    DataIntegrityViolationException -> 409 "This was already done (duplicate request)"
+    AccessDeniedException -> 403; NoResourceFoundException -> 404 "Not found"
+    other Spring 4xx errors -> "Invalid request"
+    anything else -> 500 "Something went wrong on our side. Please try again." (the full
+      error is logged for developers, never shown to users)
+  Because these exceptions are unchecked, the transaction is rolled back automatically.
+  On the frontend, api.js turns the message into an Error and pages show it as a toast.
+  WHERE: exception/ApiException.java, exception/GlobalExceptionHandler.java, dto/Requests.java.
+
+FEATURE 64: Demo data
+  See 5.8. Demo accounts (password password123): student@, events@, admin@,
+  restaurant@, bar@, hotel@, cafe@ (not verified, new business so rating 3.0), priya@
+  (4.9), rohit@ (3.6 and no-shows), simran@ (brand new, so 3.0), karan@ (4.3), neha@
+  (4.6) shiftmate.app. Aman (student@) is 4.7. "Friday night host" needs a rating of 4.0
+  and "Night reception desk assistant" needs 4.5, so Simran and Rohit can't apply to
+  them - a quick way to show the rating rule.
+
+FEATURE 65: Health check
+  GET /api/health -> {"status":"ok"}. Lets a person or a hosting service check that the
+  server is alive.
+
+FEATURE 66: Settings through environment variables
+  See 7.3. The same code runs on a laptop, in Docker or on a cloud server.
+
+FEATURE 67: Indian time everywhere
+  See 7.7.
+
+FEATURE 68: Docker
+  See 2.30. "docker compose up --build" starts MySQL 8.4 and ShiftMate together; the app
+  waits until the database is healthy. Data is kept in a Docker volume (db-data).
+
+FEATURE 69: Automated tests
+  See 2.29. Run with "mvn test" (19 tests).
+
+
+
+==========================================================================================
+PART 9  ONE COMPLETE STORY THAT TRAVELS THROUGH ALL THREE LAYERS
+==========================================================================================
+
+The story of one shift, from posting to payment (id numbers are only examples). For each
+step: what the person does (FRONTEND), what the server does (BACKEND) and what is written in
+the notebook (DATABASE).
+
+STEP 1 - The business posts a shift
+  FRONTEND: Meera (Grand Celebrations Events) fills the New shift form: "Wedding reception
+            - serving staff", SERVER, Fri 7 PM to Sat 1 AM, Rs. 1,200, 4 students, auto-
+            replacement on. React sends POST /api/business/shifts with JSON and her token.
+  BACKEND:  JwtAuthFilter -> she is BUSINESS 5. BusinessController.create ->
+            ShiftService.create checks verification, times, pay, location. MatchingService
+            scores every active student; the 15 best with 70+ get a NEW_MATCH notification.
+  DATABASE: INSERT into shifts (status OPEN, filled_count 0). INSERT into notifications
+            (one per chosen student). Everything in one transaction.
+  AFTER:    after commit, live WebSocket messages and push notifications go to those
+            students' phones.
+
+STEP 2 - A student finds it
+  FRONTEND: Aman's phone buzzes: "New shift for you: Wedding reception ... 95% match". He
+            opens Find shifts -> GET /api/student/shifts.
+  BACKEND:  ShiftService.browse loads open shifts and scores each one for Aman.
+  DATABASE: SELECT from shifts, availability_windows, applications (his bookings).
+
+STEP 3 - The student applies
+  FRONTEND: He opens the shift (GET /api/student/shifts/1), sees the match bars and taps
+            Apply (POST /api/student/shifts/1/apply).
+  BACKEND:  ApplicationService.apply: shift open? already applied? eligible? Save.
+  DATABASE: INSERT into applications (status APPLIED, match_score 95). INSERT a
+            notification for the business ("New applicant: Aman Sharma").
+  AFTER:    Meera's open shift page reloads live and shows Aman at the top.
+
+STEP 4 - The business accepts
+  FRONTEND: Meera taps Accept (POST /api/business/applications/15/accept).
+  BACKEND:  ApplicationService.accept: clash check, then claimSlot.
+  DATABASE: UPDATE shifts SET filled_count = filled_count + 1 WHERE id = 1 AND
+            filled_count < slots AND status = 'OPEN'  -> 1 row changed.
+            UPDATE applications SET status = 'ACCEPTED', decided_at = now.
+            INSERT into payments (amount 1200.00, status PENDING).
+            INSERT notification "You're booked".
+  AFTER:    Aman gets a live message, a push notification and an email.
+
+STEP 5 - The business pays in advance
+  FRONTEND: Payments page -> Pay -> "Pay for this booking?" -> Pay Rs. 1,200.
+            POST /api/business/payments/9/pay.
+  BACKEND:  PaymentService.pay (checks it is Meera's payment and still PENDING).
+  DATABASE: UPDATE payments SET status = 'FUNDED', funded_at.
+            INSERT notification "Your pay is secured" for Aman.
+
+STEP 6 - Reminder
+  BACKEND:  2 hours before the start, the scheduler (LifecycleService.sendReminders) finds
+            Aman's booking.
+  DATABASE: UPDATE applications SET reminder_sent = true. INSERT notification REMINDER.
+  FRONTEND: Aman's phone: "Starts at 7:00 PM: Wedding reception ...".
+
+STEP 7 - Check-in at the venue
+  FRONTEND: Meera's tablet shows the rotating QR (GET .../shifts/1/qr every 15 s). Aman
+            scans it; his phone sends POST /api/student/checkin {token, lat, lng}.
+  BACKEND:  CheckInService.scan: signature and time window OK, he is booked, 120 m from
+            the venue (under 300 m), time OK.
+  DATABASE: UPDATE applications SET status = 'CHECKED_IN', check_in_at, check_in_distance_m
+            = 120. INSERT notification "Aman Sharma checked in" for Meera.
+
+STEP 8 - Shift starts
+  BACKEND:  the scheduler moves the shift to IN_PROGRESS and turns any still-waiting
+            applications into REJECTED.
+  DATABASE: UPDATE shifts SET status = 'IN_PROGRESS'; UPDATE applications ...
+
+STEP 9 - Check-out and payment release
+  FRONTEND: At 1 AM Aman scans again.
+  BACKEND:  CheckInService.scan sees CHECKED_IN -> COMPLETED; PaymentService.releaseFor.
+  DATABASE: UPDATE applications SET status = 'COMPLETED', check_out_at.
+            UPDATE students SET completed_shifts = completed_shifts + 1.
+            UPDATE payments SET status = 'RELEASED', released_at.
+            INSERT notifications ("Shift complete", "Rs. 1,200 released").
+
+STEP 10 - Ratings
+  FRONTEND: Both tap Rate (POST /api/ratings) - Aman gives 5 stars, Meera gives 5 stars.
+  BACKEND:  RatingService.rate (only completed, only participants, only once).
+  DATABASE: INSERT into ratings (twice). UPDATE users SET rating_avg, rating_count for
+            Aman and for Meera's business (e.g. Aman 4.7 with 6 ratings -> (4.7 x 6 + 5)
+            / 7 = 4.74, shown as 4.7). INSERT notifications "You got a 5-star rating".
+
+STEP 10b - (optional) The admin rates Aman
+  FRONTEND: Admin dashboard -> Users -> Rate (next to Aman) -> 5 stars.
+            POST /api/admin/users/7/rating {stars: 5}.
+  BACKEND:  AdminService.rateUser: no earlier admin rating -> new rating.
+  DATABASE: INSERT into ratings (application_id empty). UPDATE users SET rating_avg,
+            rating_count + 1. INSERT notification "The ShiftMate team rated you 5/5".
+
+STEP 11 - The shift closes
+  BACKEND:  2 hours after the end, the scheduler marks the shift COMPLETED (and would mark
+            any booked student who never came as NO_SHOW 30 minutes after the end).
+  DATABASE: UPDATE shifts SET status = 'COMPLETED'.
+
+WHAT IF Aman had cancelled on Thursday night (less than 24 hours before)?
+  POST /api/student/applications/15/cancel -> status CANCELLED, late_cancellation = true
+  (Meera is told it was a late cancellation), payment REFUNDED,
+  UPDATE shifts SET filled_count = filled_count - 1, and ReplacementService sends a
+  15-minute OFFER to the best other student (applicants first). If that student accepts,
+  the same atomic claim books them; if they decline or the time runs out, the next one is
+  asked.
+
+
+
+==========================================================================================
+PART 10  FILE-BY-FILE MAP OF THE PROJECT
+==========================================================================================
+For every file: what it does, and its main imports and why. (Imports from our own
+com.shiftmate packages are not listed; they are simply our other files.)
+
+------------------------------------------------------------------------------------------
+10.1 BACKEND (backend/src/main/java/com/shiftmate)
+------------------------------------------------------------------------------------------
+
+ShiftMateApplication.java
+  The main() method. Sets the default time zone (APP_TIMEZONE, default Asia/Kolkata) and
+  starts Spring Boot. Annotations: @SpringBootApplication (excluding Spring's default
+  user/password setup, because we have our own login), @ConfigurationPropertiesScan (read
+  AppProperties), @EnableScheduling (the every-minute jobs), @EnableAsync (background email
+  and push).
+  Imports: java.util.TimeZone; SpringApplication, SpringBootApplication,
+  UserDetailsServiceAutoConfiguration, ConfigurationPropertiesScan, EnableScheduling,
+  EnableAsync.
+
+--- config/ ---
+AppProperties.java     record holding every app.* setting (jwt, qr, matching, payment,
+                       push, cors, mail-from, seed flag). Import: ConfigurationProperties.
+AuthUser.java          record (id, email, role) = the logged-in user given to controllers.
+BeansConfig.java       creates the QrTokenCodec (with the QR secret and 15 s period), the
+                       MatchingStrategy (WeightedMatchingStrategy) and the "taskExecutor"
+                       thread pool for @Async. Imports: StandardCharsets (secret to bytes),
+                       Bean, Configuration, ThreadPoolTaskExecutor.
+DataSeeder.java        fills an empty database with demo data (see 5.8). Imports:
+                       BigDecimal, LocalDate/LocalDateTime/ChronoUnit (times relative to
+                       now), Set, Logger, CommandLineRunner (run once at startup),
+                       PasswordEncoder (hash "password123"), Component, Transactional.
+JwtAuthFilter.java     reads "Authorization: Bearer ..." on every request and logs the user
+                       in for that request if the token is valid and the account is active.
+                       Imports: FilterChain, HttpServletRequest/Response, ServletException,
+                       IOException, List, UsernamePasswordAuthenticationToken,
+                       SimpleGrantedAuthority ("ROLE_STUDENT"), SecurityContextHolder,
+                       OncePerRequestFilter.
+JwtService.java        creates and checks JWTs (72 h, HMAC-SHA256, secret 32+ chars).
+                       Imports: io.jsonwebtoken Jwts, Claims, JwtException, Keys;
+                       StandardCharsets, Date, Optional, javax.crypto.SecretKey, Service.
+SecurityConfig.java    password encoder, security rules, CORS, JSON 401/403 replies.
+                       Imports: HttpSecurity, SecurityFilterChain, SessionCreationPolicy
+                       (STATELESS), AbstractHttpConfigurer (switch off CSRF, form login,
+                       basic auth), Customizer, BCryptPasswordEncoder/PasswordEncoder,
+                       UsernamePasswordAuthenticationFilter (place our filter before it),
+                       CorsConfiguration(Source), UrlBasedCorsConfigurationSource,
+                       HttpServletResponse, MediaType, Arrays, List, IOException.
+WebConfig.java         serves the React files from /static and sends index.html for page
+                       addresses. Imports: WebMvcConfigurer, ResourceHandlerRegistry,
+                       PathResourceResolver, Resource, ClassPathResource, IOException.
+WebSocketConfig.java   opens /ws, sets up the STOMP broker, checks the JWT on CONNECT.
+                       Imports: EnableWebSocketMessageBroker, WebSocketMessageBrokerConfigurer,
+                       StompEndpointRegistry, MessageBrokerRegistry, ChannelRegistration,
+                       ChannelInterceptor, Message, MessageChannel, StompHeaderAccessor,
+                       StompCommand, MessageHeaderAccessor, java.security.Principal.
+
+--- core/ (pure Java, no Spring) ---
+Crypto.java            HMAC-SHA256, hex, Base64-URL, constant-time compare. Imports:
+                       javax.crypto.Mac, SecretKeySpec, MessageDigest (isEqual),
+                       GeneralSecurityException, Base64, HexFormat, StandardCharsets.
+Geo.java               Haversine distance in km and metres. No imports (only Math).
+MatchingStrategy.java  the matching interface + records StudentInput, ShiftInput,
+                       MatchResult. Imports: List, Set.
+WeightedMatchingStrategy.java  the 35/25/30/10 scoring (rating / 5 is the 30% part) and the
+                       hard rules (incl. minimum rating). Imports: Locale (to print
+                       "4.0" with a dot in the reason text).
+TimeRange.java         a time interval with overlaps() and coveredBy(). Imports: Duration,
+                       LocalDateTime, ArrayList, Comparator, List.
+QrTokenCodec.java      rotating QR tokens and 6-digit codes (create + verify). Imports:
+                       ByteBuffer (read 4 bytes as a number), Instant, Optional.
+webpush/EcKeys.java    P-256 keys: generate, convert to/from the raw formats Web Push uses.
+                       Imports: KeyPairGenerator, KeyFactory, ECGenParameterSpec,
+                       ECParameterSpec, ECPoint, ECPublicKeySpec, ECPrivateKeySpec,
+                       ECPublicKey, ECPrivateKey, AlgorithmParameters, BigInteger, KeyPair.
+webpush/WebPushEncryptor.java  encrypts a push message (RFC 8291 / RFC 8188). Imports:
+                       KeyAgreement (ECDH), Cipher + GCMParameterSpec (AES-128-GCM), Mac
+                       via Crypto (HKDF), SecureRandom (random salt), KeyPair, ECPublicKey,
+                       ByteBuffer, ByteArrayOutputStream, StandardCharsets.
+webpush/Vapid.java     builds the VAPID "Authorization: vapid t=..., k=..." header with an
+                       ES256 signature. Imports: Signature, ECPrivateKey, URI (to get the
+                       push server's origin), Instant (expiry), StandardCharsets.
+
+--- domain/ (database entities and enums) ---
+User.java              abstract base account; JOINED inheritance; table users. Holds the
+                       rating score: ratingAvg (starts at NEW_USER_RATING = 3.0),
+                       ratingCount, addRating(), replaceRating().
+Student.java           extra student fields (college, home, travel limit, roles,
+                       emergency contact, completedShifts, noShows).
+                       Imports also ElementCollection, CollectionTable, FetchType, HashSet.
+Business.java          extra business fields; displayName() = business name.
+Admin.java             admin account (no extra fields).
+AvailabilityWindow.java  a free-time block (table availability_windows).
+Shift.java             a posted shift; moveTo(), isFull(); @DynamicUpdate (Hibernate).
+Application.java       one student + one shift + the whole history; moveTo().
+Payment.java           money for one booking (@OneToOne to Application, BigDecimal amount).
+Rating.java            stars from one user to another for one booking.
+Notification.java      a message for a user.
+PushSubscription.java  one device's push address and keys.
+SosAlert.java          an emergency alert; resolve().
+AppSetting.java        key/value settings (VAPID keys).
+  (All entities import jakarta.persistence annotations - Entity, Table, Id, GeneratedValue,
+   GenerationType, Column, ManyToOne/OneToOne, JoinColumn, Enumerated, EnumType,
+   UniqueConstraint - plus java.time.LocalDateTime and, for money, java.math.BigDecimal.)
+Role.java              STUDENT, BUSINESS, ADMIN.
+JobRole.java           SERVER, HOST, KITCHEN_HELPER, CLEANING, EVENT_STAFF, RECEPTION,
+                       CASHIER, SETUP_CREW (none involve serving alcohol).
+BusinessType.java      HOTEL, RESTAURANT, BAR, CAFE, BANQUET_HALL, EVENT_ORGANISER.
+ShiftStatus.java       OPEN, IN_PROGRESS, COMPLETED, CANCELLED + canMoveTo().
+ApplicationStatus.java the 11 statuses + canMoveTo() + BOOKED set. Imports: EnumSet, Set.
+PaymentStatus.java     PENDING, FUNDED, RELEASED, REFUNDED, CANCELLED.
+NotificationType.java  the 17 notification kinds.
+InvalidTransitionException.java  error for an illegal status change.
+
+--- dto/ ---
+Requests.java          every incoming JSON shape as a record with validation rules.
+                       Imports: jakarta.validation constraints (NotBlank, NotNull, Email,
+                       Size, Min, Max, DecimalMin, DecimalMax, Valid), BigDecimal,
+                       LocalDateTime, Set.
+Responses.java         every outgoing JSON shape (AuthResponse, MeDto, ShiftDto,
+                       ApplicationDto, MatchDto, PaymentDto, PaymentOrderDto, EarningsDto,
+                       NotificationDto, RatingDto, QrDto, AdminStatsDto, SosDto, ...).
+                       Imports: BigDecimal, LocalDateTime, List, Set.
+
+--- exception/ ---
+ApiException.java      an error with an HTTP status and a safe message. Import: HttpStatus.
+GlobalExceptionHandler.java  turns exceptions into {"message": ...}. Imports:
+                       RestControllerAdvice, ExceptionHandler, ResponseEntity, HttpStatus,
+                       HttpStatusCode, ErrorResponse, MethodArgumentNotValidException,
+                       FieldError, HttpMessageNotReadableException,
+                       MethodArgumentTypeMismatchException, DataIntegrityViolationException,
+                       AccessDeniedException, NoResourceFoundException, Map, Logger.
+
+--- repository/ (all extend JpaRepository; import JpaRepository, and where needed Query,
+    Modifying, Param, Pageable, Optional, List, LocalDateTime, BigDecimal, Collection) ---
+UserRepository          find by email, exists by email, count/find by role, all by date.
+StudentRepository       findByActiveTrue (students who can be matched).
+BusinessRepository      unverified first list, count of unverified.
+ShiftRepository         upcoming open shifts, by business, by status and time, claimSlot,
+                        releaseSlot, counts per role, filled vs slots.
+ApplicationRepository   by shift+student, by shift (ranked), student's list, open bookings,
+                        expired offers, bookings needing a reminder, ended bookings by
+                        status, active offers count, count by status.
+AvailabilityRepository  a student's windows that end after now.
+PaymentRepository       for an application, for a business, for a student, sum by status.
+RatingRepository        count/alreadyRated, received ratings.
+NotificationRepository  latest (paged), unseen count, mark all seen.
+PushSubscriptionRepository  devices of a user, by endpoint.
+SosAlertRepository      latest 50, count unresolved.
+AppSettingRepository    key/value lookup.
+
+--- service/ ---
+AuthService            register student/business, login. Imports: PasswordEncoder, Locale
+                       (lower-case emails), Service, Transactional.
+ProfileService         profiles, availability, push subscribe/unsubscribe/test. Imports:
+                       Duration (72-hour limit), LocalDateTime, List.
+ShiftService           create, list, detail for business, cancel, browse, recommended,
+                       detail for student. Imports: BigDecimal, Duration (16-hour limit),
+                       LocalDate (date filter), LocalDateTime, ArrayList, Comparator (sorting),
+                       EnumSet, HashMap, List, Map, Set.
+MatchingService        loads a student's free time and bookings, calls the strategy, ranks
+                       candidates. Imports: Collectors, HashMap, Comparator, ArrayList, Set.
+ApplicationService     apply, withdraw, cancel, offers, accept, reject, auto-fill, atomic
+                       claim. Imports: jakarta.persistence.EntityManager (refresh), Duration
+                       (24-hour rule), Comparator, List.
+ReplacementService     fillVacancies (offers). Imports: LocalDateTime, List.
+CheckInService         live QR and scanning (check-in/out). Imports: Instant, LocalDateTime.
+QrImageService         draws the QR PNG. Imports: ZXing QRCodeWriter, BarcodeFormat,
+                       BitMatrix, EncodeHintType, ErrorCorrectionLevel, MatrixToImageWriter,
+                       WriterException; ByteArrayOutputStream, Base64, EnumMap, Map.
+PaymentService         payment life cycle, pay(), release, refund, earnings. Imports:
+                       BigDecimal, LocalDateTime, List.
+RatingService          student <-> business ratings after a shift. Imports: List.
+SafetyService          SOS alerts. Imports: Locale (format the map link with dots).
+NotificationService    save + live + push + email after commit. Imports:
+                       SimpMessagingTemplate, TransactionSynchronization(Manager),
+                       PageRequest, List, Logger.
+WebPushService         VAPID keys and sending pushes. Imports: java.net.http.HttpClient/
+                       HttpRequest/HttpResponse, URI, Jackson ObjectMapper and
+                       JsonProcessingException, KeyPair, ECPublicKey/ECPrivateKey,
+                       Duration, Instant, LinkedHashMap, List, Map, StandardCharsets,
+                       Async, Logger.
+EmailService           sends or logs emails. Imports: JavaMailSender, SimpleMailMessage,
+                       MailException, ObjectProvider, Value, Async, Logger.
+LifecycleService       the five time-based jobs. Imports: LocalDateTime, LinkedHashMap, Map.
+LifecycleScheduler     runs them every minute. Imports: Scheduled, ConditionalOnProperty,
+                       Component, Logger.
+AdminService           stats, businesses, users, SOS. Imports: LocalDate,
+                       DateTimeFormatter ("d MMM"), ArrayList, EnumMap, LinkedHashMap, List,
+                       Locale, Map.
+Mapper                 entity -> DTO conversion, phone privacy rule. No imports needed
+                       beyond our own classes.
+Fmt                    text helpers for dates, times, rupees, shortening. Imports:
+                       BigDecimal, RoundingMode, LocalDateTime, DateTimeFormatter, Locale.
+
+--- web/ (controllers; import the web.bind.annotation annotations, HttpStatus,
+    AuthenticationPrincipal, Valid, List, and the DTOs) ---
+AuthController         /api/auth/login, /register/student, /register/business, /api/me,
+                       /api/health.
+StudentController      /api/student/** (16 endpoints). Also imports DateTimeFormat (for
+                       ?date=), BigDecimal, LocalDate.
+BusinessController     /api/business/** (12 endpoints).
+CommonController       ratings, notifications, push (10 endpoints).
+AdminController        /api/admin/** (8 endpoints).
+
+--- backend/src/main/resources ---
+application.yml        main settings (MySQL, mail, app.*).
+application-h2.yml     in-memory database profile.
+static/                the built React app (generated by npm run build:backend).
+
+--- backend/src/test/java/com/shiftmate ---
+core/CoreLogicTest.java, core/WebPushTest.java, ShiftFlowIntegrationTest.java (see 2.29).
+
+------------------------------------------------------------------------------------------
+10.2 FRONTEND (frontend/)
+------------------------------------------------------------------------------------------
+index.html            the single HTML page; React draws everything inside it.
+vite.config.js        Vite + React plugin + PWA plugin (manifest, sw.js) + dev proxy.
+package.json          the list of packages and scripts (see 3.2).
+public/               favicon.svg and icons (192, 512, maskable 512, apple-touch,
+                      badge-72 for notifications).
+
+src/main.jsx          starts React: createRoot(...).render(<App/>); imports styles.css;
+                      blocks Chrome's own install banner (beforeinstallprompt ->
+                      preventDefault). Imports: react-dom/client.
+src/App.jsx           all routes; AppShell (Layout around logged-in pages); RoleGate;
+                      lazy-loads AdminDashboard and CheckIn. Imports: react (lazy,
+                      Suspense), react-router-dom (BrowserRouter, Routes, Route, Navigate,
+                      Outlet), every page.
+src/api.js            fetch wrapper (see 6.2). No library imports.
+src/auth.jsx          AuthProvider/useAuth/homePathFor (see 6.3). Imports: react
+                      (createContext, useContext, useState, useEffect, useCallback, useMemo).
+src/live.js           WebSocket/STOMP client + liveBus + useLiveRefresh (see 6.6).
+                      Imports: @stomp/stompjs Client; react useEffect, useRef.
+src/push.js           push support checks, enablePush, disablePush, pushStatus (see 6.7).
+src/sw.js             the service worker: precache, map tile cache, API cache, push and
+                      notification click (see 6.7, 6.8). Imports: workbox-core,
+                      workbox-precaching, workbox-routing, workbox-strategies,
+                      workbox-expiration.
+src/utils.js          labels for roles/types/statuses, date and money formatting,
+                      getPosition() (GPS), Patiala default map centre, score colours.
+src/styles.css        all styling (colours, layout, mobile bottom navigation, cards...).
+
+src/components/
+  Layout.jsx           top bar (logo, menu, bell with unread count, avatar menu), bottom
+                       navigation on phones, live connection + toasts.
+  ui.jsx               small building blocks: useLoad (load data with loading/error
+                       states), ToastProvider/useToast, useAction (busy buttons + error
+                       toasts), Button, Badge, StatusBadge, Spinner, ErrorBox, Empty, Stars,
+                       StarInput, Field, Modal, ConfirmModal, Stat, Countdown, Avatar.
+  MapView.jsx          Leaflet maps: VenueMap (venue + 300 m circle) and LocationPicker
+                       (click to pick a location, for businesses). Imports: leaflet,
+                       react-leaflet.
+  ShiftCard.jsx        one shift in a list.
+  MatchBadge.jsx       the match % ring (ScoreRing), the rating ring (RatingRing), the
+                       match badge and the four-bar breakdown.
+  StudentActions.jsx   the right buttons for each application status: withdraw, accept/
+                       decline offer with countdown, cancel with late warning, check out,
+                       SOS, rate.
+  RateModal.jsx        stars + comment window (after a shift, or for admin ratings with
+                       its "send" option).
+  QrDisplay.jsx        the business's full-screen rotating QR with countdown.
+  QrScanner.jsx        camera scanner. Imports: html5-qrcode.
+  NotificationSettings.jsx  push on/off/test card.
+
+src/pages/
+  Landing.jsx, Login.jsx, Register.jsx, Notifications.jsx
+  student/StudentHome.jsx, Browse.jsx, ShiftDetail.jsx, MyShifts.jsx (tabs Upcoming /
+          Offers / Applied / Past), Availability.jsx, CheckIn.jsx, Earnings.jsx,
+          StudentProfile.jsx
+  business/BusinessHome.jsx, NewShift.jsx, ShiftManage.jsx, Payments.jsx,
+          BusinessProfile.jsx
+  admin/AdminDashboard.jsx  (imports recharts: BarChart, Bar, XAxis, YAxis, Tooltip,
+          CartesianGrid, ResponsiveContainer)
+
+------------------------------------------------------------------------------------------
+10.3 PROJECT ROOT
+------------------------------------------------------------------------------------------
+README.md             how to run, demo accounts, demo script, configuration, API list.
+docs/ARCHITECTURE.md  Mermaid diagrams (architecture, ER, state machines, sequences).
+docs/VIVA_NOTES.md    likely viva questions with short answers.
+Dockerfile, docker-compose.yml, .dockerignore, .gitignore.
+
+
+
+==========================================================================================
+PART 11  GLOSSARY (SIMPLE MEANINGS)
+==========================================================================================
+Annotation      A label starting with @ that tells a framework what to do with code,
+                e.g. @Entity ("save this in the database"), @GetMapping ("answer GET").
+API             The list of "doors" a program offers to other programs. Our REST API is
+                the 51 web addresses under /api.
+Async           Done in the background, so the user doesn't wait.
+Authentication  Proving who you are (login).
+Authorization   Deciding what you are allowed to do (roles).
+Backend         The server program (Spring Boot) that holds the rules and the data access.
+Base64 / Base64-URL  A way to write any bytes using only letters, digits and a few symbols.
+Bayesian average  An average that starts with a few imaginary "typical" values, so it
+                doesn't jump around with very little data.
+BCrypt          A slow, salted way to scramble passwords so they can't be read back.
+Bean            An object created and managed by Spring.
+BigDecimal      Java's exact decimal number type, used for money.
+Cache           A saved copy kept nearby so it can be used faster or offline.
+Column / Row / Table   The parts of a database table (headings / lines / the sheet).
+Commit / Rollback  Saving all changes of a transaction for good / undoing all of them.
+Component (React)  A reusable piece of the screen, like a LEGO brick.
+Connection pool A set of open database connections that are lent out and returned.
+Constraint      A rule the database enforces (not null, unique, foreign key).
+Controller      The class that receives web requests and passes them to services.
+CORS            The browser rule about which websites may call which servers.
+CRUD            Create, Read, Update, Delete - the four basic data actions.
+Cryptography    Maths for secrets: signing, encrypting, hashing.
+DTO             Data Transfer Object: a simple shape of data sent between frontend and
+                backend.
+Dependency injection  Spring giving each class the helper objects it needs.
+Derived query   A database query Spring writes from a method name (findByEmail...).
+Dirty checking  Hibernate noticing that a loaded object changed and saving it.
+Docker          A tool that packs an app and everything it needs into a container.
+ECDH / AES-GCM / ES256  Cryptography used for Web Push: agreeing on a secret key /
+                encrypting the message / signing the VAPID token.
+Endpoint        One address + method of the API, e.g. POST /api/auth/login.
+Entity          A Java class that is stored as a database table.
+Enum            A fixed list of allowed values, like the days of the week.
+Environment variable  A setting given to a program from outside, e.g. DB_PASSWORD.
+Exception       An error object thrown when something goes wrong.
+Foreign key     A column that stores the id of a row in another table.
+Frontend        The part the user sees: the React app in the browser or phone.
+Geofence        An invisible circle on the map (300 m around the venue).
+Haversine       The formula for the distance between two GPS points on a sphere.
+Hash            A one-way fingerprint of data.
+HMAC            A hash made with a secret key, used as a signature that can't be forged.
+Hook (React)    A special function like useState or useEffect that gives components memory
+                and actions.
+HTTP / HTTPS    The language browsers and servers use to talk (S = secure, encrypted).
+Index.html fallback  Sending the React app for any page address so the app can show the
+                right page.
+JDBC            Java's standard way to talk to databases.
+JPA / Hibernate / ORM  The rulebook / the worker / the idea of turning objects into table
+                rows and back.
+JPQL            SQL-like query language that uses Java class names.
+JSON            A simple text format for data: {"name": "Aman", "score": 91}.
+JWT             JSON Web Token: a signed digital ID card used to stay logged in.
+Latitude / Longitude  The two numbers of a GPS position.
+localStorage    A small storage drawer inside the browser.
+Maven           The Java build tool and library downloader.
+Middleware / Filter  Code that runs on every request before the controller (JwtAuthFilter).
+Migration (ddl-auto)  Creating/updating tables to match the code.
+Notification    A message for a user (bell, live pop-up, push or email).
+Polling         Asking again and again "anything new?" (we use WebSocket instead for live
+                alerts; the QR code is re-fetched when it expires).
+Primary key     The unique id of a row.
+Profile (Spring)  A named set of settings, e.g. "h2".
+PWA             Progressive Web App: a website with app-like extras (service worker, push).
+                ShiftMate keeps the service worker but has no "install app" button.
+QR code         A square barcode a camera can read.
+Record (Java)   A short class that only holds data and can't be changed.
+Repository      An interface for reading and writing one kind of entity.
+REST            A style of API using web addresses (nouns) and HTTP methods (verbs).
+Role            STUDENT, BUSINESS or ADMIN - decides what you may do.
+Service (Java)  A class with business rules.
+Service worker  A background script in the browser for caching and push.
+Signature       A stamp proving who made a message and that it was not changed.
+SMTP            The protocol for sending email.
+SQL             The language used to ask a database questions.
+SQL injection   An attack where someone sneaks SQL into a form field; prevented by
+                parameters.
+State machine   A set of statuses with allowed moves between them.
+Stateless       The server remembers nothing between requests; the token carries identity.
+STOMP           Simple rules for sending messages over a WebSocket.
+Strategy pattern  Putting an algorithm behind an interface so it can be swapped.
+Tomcat          The web server inside Spring Boot.
+Transaction     A group of database changes that succeed or fail together.
+Unique constraint  A database rule that a value (or pair of values) can't appear twice.
+Validation      Checking that input data follows the rules.
+VAPID           A signed token that proves a push message came from our server.
+Vite            The tool that runs and builds the React app.
+Web Push        The standard for sending notifications to browsers and phones.
+WebSocket       A connection that stays open so the server can send messages any time.
+Workbox         Google's toolkit for writing service workers.
+
+
+==========================================================================================
+PART 12  A SHORT SCRIPT TO EXPLAIN SHIFTMATE TO A 10-YEAR-OLD
+==========================================================================================
+
+"You know how a wedding needs lots of people to serve food, but only for one night? And
+you know how college students like to earn pocket money on free evenings? ShiftMate is an
+app that connects them, like a smart notice board.
+
+The hotel writes a notice: 'We need 4 helpers on Friday night, and we pay 1,200 rupees.'
+
+The app looks at every student and gives them a score out of 100, like a test mark. It
+checks four things: Are you free that night? Do you live close enough? How many stars
+have people given you? Do you like this kind of job? Students with the best scores hear about it
+first, and they can say 'I want to work!'
+
+Everyone has a star score out of 5. New people start in the middle, at 3 stars, so it's
+fair. After every job the hotel gives the student stars, and the student gives the hotel
+stars. The ShiftMate team can give stars too. Your score is the average of all your
+stars, so good work makes it go up.
+
+On the night, the hotel shows a special QR code on a tablet. It changes every 15 seconds,
+like a magic password, so you can't send a photo to a friend and pretend you came. Your
+phone also checks you are really near the hotel, within 300 metres. You scan when you
+arrive and scan again when you leave.
+
+If someone gets sick and cancels, the app doesn't panic. It automatically asks the next
+best student: 'Do you want this place? You have 15 minutes to say yes!'
+
+The hotel puts the money in a locked piggy bank before the party. When you finish and scan
+out, the piggy bank opens and the money is yours. If you don't come, the money goes back
+to the hotel. Afterwards, both of you give each other stars.
+
+There's also a red SOS button. If anything feels wrong, one tap tells the ShiftMate team
+and the manager where you are, and lets you call 112.
+
+Behind the scenes there are three parts. The app on your phone is the waiter who takes
+your order. The server is the kitchen where all the rules are followed. And the database
+is the big notebook where everything is written down so nothing is forgotten. The waiter
+never writes in the notebook himself; he always asks the kitchen. That's how ShiftMate
+keeps everything correct and safe."
+
+==========================================================================================
+END OF GUIDE
+==========================================================================================
